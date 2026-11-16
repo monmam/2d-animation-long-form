@@ -12,6 +12,7 @@ RED = (214, 32, 39)
 
 
 def C(rgb, a=255):
+    if len(rgb) > 3: a = rgb[3]   # (r, g, b, alpha) tuples keep their own alpha
     return skia.Color(int(rgb[0]), int(rgb[1]), int(rgb[2]), int(a))
 
 
