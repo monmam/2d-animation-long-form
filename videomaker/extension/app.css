@@ -1,0 +1,33 @@
+:root{--bg:#faf7f2;--fg:#1c1b1a;--mut:#6d675f;--card:#fff;--line:#d9d2c6;--pri:#1f4fd8;--prifg:#fff;--ok:#1a7f4b;--bad:#b3261e;--warn:#9a6700}
+@media (prefers-color-scheme:dark){:root{--bg:#161514;--fg:#f1ede6;--mut:#a39c90;--card:#201f1d;--line:#3a3733;--pri:#6b8cff;--prifg:#10131f;--ok:#5fd08f;--bad:#ff8a80;--warn:#e3b341}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,"Sukhumvit Set","Noto Sans Thai",system-ui,sans-serif}
+header{padding:16px 20px 8px;max-width:860px;margin:0 auto}
+h1{font-size:20px;margin:0 0 10px}h1 small{font-weight:400;color:var(--mut);font-size:12px;margin-left:8px}
+#stepper{display:flex;gap:6px;list-style:none;padding:0;margin:0;flex-wrap:wrap}
+#stepper li{flex:1;min-width:84px;font-size:12px;text-align:center;padding:6px 4px;border-radius:8px;background:var(--line);color:var(--mut)}
+#stepper li.on{background:var(--pri);color:var(--prifg);font-weight:600}
+#stepper li.done{background:var(--ok);color:#fff}
+main{max-width:860px;margin:0 auto;padding:8px 20px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:14px 0}
+h2{font-size:18px;margin:0 0 6px}p{margin:6px 0}.mut{color:var(--mut);font-size:14px}
+.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1;min-width:200px}
+button{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);padding:10px 16px;cursor:pointer}
+button.pri{background:var(--pri);color:var(--prifg);border-color:var(--pri);font-weight:600;font-size:17px;padding:13px 22px}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.choice{text-align:left;padding:16px;line-height:1.4}button.choice.sel{outline:3px solid var(--pri)}
+button.choice b{display:block;font-size:18px}
+input[type=text],textarea{width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+textarea{min-height:300px;line-height:1.5}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--bad);margin-right:6px}.dot.ok{background:var(--ok)}
+.meter{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin:6px 0}.meter>i{display:block;height:100%;background:var(--pri)}
+.good{color:var(--ok)}.badc{color:var(--bad)}.warnc{color:var(--warn)}
+label.chk{display:flex;gap:10px;align-items:flex-start;padding:6px 0}label.chk input{margin-top:5px;transform:scale(1.25)}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;max-height:340px;font-size:13px;white-space:pre-wrap}
+img,video{max-width:100%;border-radius:10px;border:1px solid var(--line)}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--pri);border-radius:50%;animation:s 1s linear infinite;vertical-align:-2px;margin-right:8px}
+@keyframes s{to{transform:rotate(360deg)}}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px}
+#modal[hidden]{display:none}#modal>div{background:var(--card);border-radius:14px;padding:18px;max-width:720px;width:100%;max-height:90vh;overflow:auto}
+code{background:var(--bg);padding:2px 6px;border-radius:6px;border:1px solid var(--line)}
