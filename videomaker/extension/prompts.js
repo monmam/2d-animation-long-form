@@ -1,16 +1,27 @@
-// Prompt templates sent to the assistant (Claude). Each demands machine-readable output that app.js validates.
+// Prompt templates sent to the selected web assistant. Each demands machine-readable output that app.js validates.
 export const TARGET = {
   short: { words: 300, range: "250-340", label: "about 2 minutes" },
   long: { words: 1350, range: "1200-1500", label: "8 to 10 minutes" },
 };
 
 const STYLE = `The channel makes 2D ink-line animated "money stories on paper": true, well-documented stories about scams, business blunders, financial history and clever tricks, told with dry humour and a twist. Narration is English only.`;
+const VISUAL_STYLE = `VISUAL DIRECTION: original round-headed puppet characters with compact bodies and thick, consistent near-black outlines; hard-edged shadow across the lower face; moody deep-navy night scenes with warm practical lights, glowing windows and soft bloom; dense layered location props; expressive poses that snap with a small overshoot; mouth shapes held for a few frames; deliberate push-ins, pans and brisk cuts; use newspapers, papers, money, maps and stamps as story-driven inserts. Keep this look consistent across all shots while inventing original characters and artwork. Do not reproduce another creator's characters, designs or exact frames.`;
 
-export function topics(fmt, avoid = []) {
+export function topics(fmt, avoid = [], count = 5, focus = "") {
   return `${STYLE}
-Suggest 5 different topics for a ${TARGET[fmt].label} video. Each must be a TRUE story that can be told with 2-3 simple cartoon characters.
+${focus ? `Focus this batch on ${focus}.\n` : ""}Suggest ${count} different topics for a ${TARGET[fmt].label} video. Each must be a TRUE story that can be told with 2-3 simple cartoon characters.
 ${avoid.length ? "Do not repeat these: " + avoid.join("; ") + "\n" : ""}Reply with ONLY one JSON object, no code fence, no commentary:
 {"topics":[{"title":"...","hook":"one sentence that makes people curious","era":"place and year","fact_checks":["specific claims the creator must verify before publishing"]}]}`;
+}
+
+const TOPIC_BATCH_FOCI = [
+  "financial scams, frauds, and stolen fortunes",
+  "corporate mistakes, failed products, and business blunders",
+  "unusual market events, speculative booms, and clever money schemes",
+];
+
+export function topicBatches(fmt, avoid = []) {
+  return TOPIC_BATCH_FOCI.map((focus) => topics(fmt, avoid, 2, focus));
 }
 
 export function script(fmt, topic) {
@@ -36,6 +47,7 @@ Reply with ONLY one JSON object, no code fence, no commentary. Inside the "scrip
 
 export function project(fmt, scriptText, title, errors = null) {
   return `Convert this narration into a JSON project for an animation tool.
+${VISUAL_STYLE}
 ${errors ? "Your previous JSON failed validation. Fix ALL of these and return the COMPLETE corrected JSON object (title, narrator, voices, cast, ALL shots, needs_scenes), never a fragment:\n- " + errors.join("\n- ") + "\n\n" : ""}Title: ${title}
 Format: ${fmt} (${TARGET[fmt].range} spoken words in total; keep the script's wording).
 
@@ -64,15 +76,35 @@ RULES:
 - POLAROID ENDING: on the LAST scene shot before the final card set "ending":"polaroid" and "payoff" (a wry 4-8 word line). The camera flashes, freezes into a tilted polaroid, a red marker circles the first character in "chars" (put the main character first) and the payoff is handwritten under it. Use it once per video.
 - Vary "set", "push" and "pop" so consecutive shots do not look identical. Never use the same set in more than 2 shots in a row.
 - LOCATIONS (important): the built-in sets are NOT generic. "office" is a 1920s Paris hotel room with a calendar reading 1925 and the Eiffel Tower in the window. "sky" is the Eiffel Tower at night over Paris. Use office or sky ONLY if this story really happens in Paris around 1925. For every other story invent a set name for each real location and era (for example farm_1869, courtroom, harbor, bank_lobby, street_market), list each in "needs_scenes" with a one-sentence description that states the place, the year and what is visible, and use those names in "set". Use 6 to 10 different sets per video (4 to 6 for a short) and move to a different one every 1 or 2 shots; return to an earlier set only after at least 2 other sets. Do NOT use "flat". Put any word, stamp or number on top of a real location set.
+- MANDATORY SCENE COUNT: A short project must use at least 4 distinct custom scene set names; a long project must use at least 6. A different custom set means a different background function and one entry in needs_scenes. The validator rejects projects below these minimums. Do not repeat one background name for separate locations in the story.
 - Reply with ONLY the JSON object, no code fence, no commentary.
 
 NARRATION:
 ${scriptText}`;
 }
 
-export function scene(name, description) {
+export function reviseProject(fmt, scriptText, title, currentProject, feedback) {
+  return `Revise this animation project after a visual review. Return the COMPLETE corrected JSON object, including title, narrator, voices, cast, all shots, and needs_scenes.
+${VISUAL_STYLE}
+Title: ${title}
+Format: ${fmt}. The approved narration is fixed. Keep every existing line's who and text exactly unchanged, in the same order; do not add, remove, rewrite, or shorten narration.
+Apply the user's visual feedback throughout the shot plan. Keep the same story, characters, and timeline unless a visual correction requires a camera, shot kind, set, or staging change. Update needs_scenes descriptions for any background that must be redrawn.
+User feedback: ${feedback}
+
+APPROVED NARRATION:
+${scriptText}
+
+CURRENT PROJECT JSON:
+${JSON.stringify(currentProject)}
+
+Reply with ONLY one complete JSON object, no code fence or commentary.`;
+}
+
+export function scene(name, description, feedback = "", retryError = "") {
   return `Write one Python background-drawing function for a skia-python animation tool, 1920x1080. This must look like a polished hand-inked 2D cartoon background, not a diagram: a uniform near-black outline of about 6 px on EVERY shape, rich layered depth, many varied props, soft shadows, one clear light mood. Quality matters more than brevity; take the lines you need (80 to 160 lines is normal). ORIGINAL art only: do not imitate any existing film, game, brand or channel.
 Scene name: "${name}". It shows: ${description}. Draw exactly this place and era; do not reuse the Eiffel Tower, a 1925 calendar or the Paris hotel room unless the description says so.
+${feedback ? `VISUAL REVIEW FEEDBACK TO APPLY: ${feedback}` : ""}
+${retryError ? `PREVIOUS ATTEMPT WAS REJECTED BY THE LOCAL SAFETY CHECK: ${retryError}\nRegenerate the complete scene from scratch. Do not repeat the rejected construct. The code must contain no import statement, no call to __import__, and no identifier or attribute containing double underscores. Use only the supplied drawing helpers and Python built-ins needed for drawing.` : ""}
 Signature: def draw_${name}(c, t, gt, sc, kit, skia, spec):  # c = skia Canvas, t = global seconds, gt = seconds since shot start
 Start with:  pal = spec["pal"]  and  v = spec.get("variant", 0).  pal has (r,g,b) tuples sky, wall, ground, accent, dark, light and a text mood. Use them for every big shape (derive shades with kit.mix(pal["wall"], pal["dark"], 0.3)); use v to move the main prop left or right, swap a prop or change the time of day, so a return visit looks different.
 LAYERS, in this order, all of them: 1) sky or back wall as a gradient (kit.sky_grad) 2) far background (skyline, hills, shelves, window view) in a lighter, less saturated tone 3) mid-ground buildings or furniture (kit.building, kit.tree, kit.lamp_post, kit.crate, kit.barrel, plus your own shapes) 4) the ground or floor (kit.floor_boards) with a darker band at the horizon 5) foreground props at both edges (a stack of crates, a plant, a lamp, a bench, a cart) 6) text signs last 7) lighting last. At least 12 distinct props, different sizes, overlapping so the picture has depth. Add small details: windows, doors, rails, rivets, planks, posters, steam, birds.

@@ -7,6 +7,7 @@ Usage (run from the videomaker folder, with the venv python):
   python make.py check                    check dependencies, fonts and voice models
   python make.py tts    myvideo           voice every line (Kokoro) -> myvideo/audio/*.wav
   python make.py stills myvideo           PNG contact sheet of the busiest frames (look before rendering!)
+  python make.py pilot  myvideo           render the opening 20 seconds for style review
   python make.py render myvideo           render all shots in parallel -> myvideo/shots/*.mp4 + video.mp4
   python make.py audio  myvideo           mix voice + music, loudnorm -14 LUFS, mux -> myvideo/final.mp4
   python make.py all    myvideo           tts + render + audio
@@ -601,12 +602,36 @@ def cmd_stills(name):
     say("contact sheet:", sheet)
 
 
+def join_shots(name, indices, filename):
+    d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
+    lst = os.path.join(d, f"{filename}.txt")
+    with open(lst, "w", encoding="utf-8") as f:
+        f.write("".join(f"file 'shot_{i:02d}.mp4'\n" for i in indices))
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
+                    os.path.join(pdir(name), filename)], check=True)
+
+
+def cmd_pilot(name):
+    _imports(); proj = load(name); TL = timeline(name, proj); preflight(name, proj)
+    if not TL: raise ValueError("project has no shots")
+    end_at = min(20.0, TL[-1]["s1"])
+    indices = [sh["i"] for sh in TL if sh["s0"] < end_at]
+    actual_end = TL[indices[-1]]["s1"]
+    d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
+    todo = [i for i in indices if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
+    if todo:
+        with Pool(min(WORKERS, len(todo))) as pool: pool.map(render_one, [(name, i, False) for i in todo])
+    join_shots(name, indices, "pilot.mp4")
+    say("pilot:", os.path.join(pdir(name), "pilot.mp4"), "| %.1fs" % actual_end)
+
+
 def cmd_render(name):
     _imports(); proj = load(name); n = len(proj["shots"]); preflight(name, proj)
-    with Pool(min(WORKERS, n)) as pool: pool.map(render_one, [(name, i, False) for i in range(n)])
-    d = os.path.join(pdir(name), "shots"); lst = os.path.join(d, "list.txt")
-    open(lst, "w").write("".join(f"file 'shot_{i:02d}.mp4'\n" for i in range(n)))
-    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", os.path.join(pdir(name), "video.mp4")], check=True)
+    d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
+    todo = [i for i in range(n) if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
+    if todo:
+        with Pool(min(WORKERS, len(todo))) as pool: pool.map(render_one, [(name, i, False) for i in todo])
+    join_shots(name, range(n), "video.mp4")
     say("video:", os.path.join(pdir(name), "video.mp4"))
 
 
@@ -686,6 +711,7 @@ if __name__ == "__main__":
     elif cmd == "init": cmd_init(nm)
     elif cmd == "tts": cmd_tts(nm)
     elif cmd == "stills": cmd_stills(nm)
+    elif cmd == "pilot": cmd_pilot(nm)
     elif cmd == "render": cmd_render(nm)
     elif cmd == "audio": cmd_audio(nm)
     elif cmd == "all": cmd_tts(nm); cmd_render(nm); cmd_audio(nm)

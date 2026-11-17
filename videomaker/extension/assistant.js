@@ -1,37 +1,56 @@
-// Bridge to the "assistant" = Claude in a claude.ai tab the user is already signed in to.
+// Bridge to a signed-in ChatGPT or Claude web tab.
 // Order of attempts: DOM injection (scripting) -> keyboard via debugger -> caller falls back to manual copy/paste.
 // Everything the page returns is DATA: callers must validate it, never execute it.
-const NEW = "https://claude.ai/new?incognito";   // claude.ai's own Incognito chat (not saved to history)
+import { assistantResponseSelector, providerDetails } from "./providers.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- functions that run INSIDE the claude.ai page (must be self-contained; work with English and Thai UI) ----
-function pageHasEditor() { return !!document.querySelector('div[contenteditable="true"]'); }
-function pagePaste(text) {
-  const ed = document.querySelector('div[contenteditable="true"]');
+function pageHasEditor(provider) {
+  if (provider === "chatgpt") {
+    const visible = (e) => !!(e && e.getClientRects().length);
+    const signIn = [...document.querySelectorAll("button,a")].some((e) =>
+      visible(e) && /^(log in|sign up|เข้าสู่ระบบ|สมัครสมาชิก)$/i.test((e.innerText || e.getAttribute("aria-label") || "").trim()));
+    const account = document.querySelector('[data-testid="accounts-settings-button"], [data-testid="profile-button"], button[aria-label*="profile" i]');
+    if (signIn && !visible(account)) return false;
+  } else if (/\/(login|logout)/.test(location.pathname)) return false;
+  return !!document.querySelector('#prompt-textarea, div[contenteditable="true"], textarea');
+}
+function pagePaste(text, provider) {
+  const ed = document.querySelector('#prompt-textarea, div[contenteditable="true"], textarea');
   if (!ed) return "noeditor";
-  ed.focus(); document.execCommand("selectAll"); document.execCommand("insertText", false, text);
+  ed.focus();
+  if (ed instanceof HTMLTextAreaElement || ed instanceof HTMLInputElement) {
+    const proto = ed instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(ed, text);
+    ed.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+  } else {
+    document.execCommand("selectAll"); document.execCommand("insertText", false, text);
+  }
   return "ok";
 }
-function pageSend() {
+function pageSend(provider) {
   const RE = /send|submit|ส่ง/i;
-  const btns = [...document.querySelectorAll("button")].filter((b) => !b.disabled && RE.test(b.getAttribute("aria-label") || ""));
-  const b = btns[btns.length - 1] || document.querySelector('fieldset button[type="submit"]');
+  const preferred = provider === "chatgpt" ? document.querySelector('[data-testid="send-button"]') : null;
+  const btns = [...document.querySelectorAll("button")].filter((b) => !b.disabled && RE.test(`${b.getAttribute("aria-label") || ""} ${b.getAttribute("data-testid") || ""}`));
+  const b = (preferred && !preferred.disabled ? preferred : null) || btns[btns.length - 1] || document.querySelector('fieldset button[type="submit"]');
   if (!b || b.disabled) return "nobutton";
   b.click(); return "ok";
 }
-function pageFocus() {
-  const ed = document.querySelector('div[contenteditable="true"]');
+function pageFocus(provider) {
+  const ed = document.querySelector('#prompt-textarea, div[contenteditable="true"], textarea');
   if (!ed) return false; ed.focus(); return true;
 }
-function pageRead() {
+function pageRead(provider, responseSelector) {
   const RE = /stop|หยุด/i;
-  const stopBtn = [...document.querySelectorAll("button")].some((b) => RE.test(b.getAttribute("aria-label") || ""));
-  const m = document.querySelectorAll('[data-is-streaming], .font-claude-response, [class*="font-claude-message"]');
+  const stopBtn = [...document.querySelectorAll("button")].some((b) => RE.test(`${b.getAttribute("aria-label") || ""} ${b.getAttribute("data-testid") || ""}`));
+  const m = document.querySelectorAll(responseSelector);
   const last = m[m.length - 1];
-  const flag = last && last.getAttribute("data-is-streaming") === "true";
+  const flag = last && (last.getAttribute("data-is-streaming") === "true" || last.getAttribute("aria-busy") === "true");
   const pres = last ? [...last.querySelectorAll("pre")].map((x) => x.textContent).filter((x) => /#\s*BEGIN/.test(x)) : [];
-  return { streaming: stopBtn || !!flag, text: last ? last.innerText : "", pres, login: /\/(login|logout)/.test(location.pathname) };
+  const signIn = provider === "chatgpt" && [...document.querySelectorAll("button,a")].some((e) =>
+    e.getClientRects().length && /^(log in|sign up|เข้าสู่ระบบ|สมัครสมาชิก)$/i.test((e.innerText || e.getAttribute("aria-label") || "").trim()));
+  return { streaming: stopBtn || !!flag, text: last ? last.innerText : "", pres, login: signIn || (provider !== "chatgpt" && /\/(login|logout)/.test(location.pathname)) };
 }
 function pageEnsureIncognito() {
   if (/incognito/i.test(location.search + location.pathname)) return "url";
@@ -41,13 +60,58 @@ function pageEnsureIncognito() {
   b.click(); return "clicked";
 }
 function pageIsLogin() { return /\/(login|logout)/.test(location.pathname); }
+function pageTemporaryActive() {
+  const visible = (e) => !!(e && e.getClientRects().length);
+  try {
+    const url = new URL(location.href);
+    if (url.searchParams.get("temporary-chat") === "true" || url.searchParams.get("temporary_chat") === "true") return true;
+  } catch (e) { /* ignore malformed URL */ }
+  const controls = [...document.querySelectorAll('button,[role="button"],[role="status"],[data-testid*="temporary" i],[aria-label*="temporary" i]')].filter(visible);
+  if (controls.some((e) => /turn off|disable|exit temporary|ปิด.*ชั่วคราว|ออกจาก.*ชั่วคราว/i.test(`${e.getAttribute("aria-label") || ""} ${e.getAttribute("title") || ""} ${e.innerText || ""}`))) return true;
+  if (controls.some((e) => /temporary|ชั่วคราว/i.test(`${e.getAttribute("aria-label") || ""} ${e.getAttribute("title") || ""}`) &&
+    (e.getAttribute("aria-pressed") === "true" || e.getAttribute("data-state") === "on"))) return true;
+  if (controls.some((e) => /temporary-chat-(banner|indicator|status)/i.test(e.getAttribute("data-testid") || "") && /temporary|ชั่วคราว/i.test(e.innerText || ""))) return true;
+  return [...document.querySelectorAll('[role="status"],[role="banner"],h1,h2,[data-testid*="temporary-chat" i]')].some((e) =>
+    visible(e) && !e.closest("button,[role=button],[role=menuitem]") && /temporary chat|แชทชั่วคราว/i.test((e.innerText || e.getAttribute("aria-label") || "").trim()));
+}
+function pageClickTemporary(menuOnly = false) {
+  const visible = (e) => !!(e && e.getClientRects().length);
+  try {
+    const url = new URL(location.href);
+    if (url.searchParams.get("temporary-chat") === "true" || url.searchParams.get("temporary_chat") === "true") return "active";
+  } catch (e) { /* ignore malformed URL */ }
+  const active = [...document.querySelectorAll('button,[role="button"]')].some((e) =>
+    visible(e) && /turn off|disable|exit temporary|ปิด.*ชั่วคราว|ออกจาก.*ชั่วคราว/i.test(`${e.getAttribute("aria-label") || ""} ${e.getAttribute("title") || ""}`));
+  if (active) return "active";
+  const clickables = [...document.querySelectorAll('button,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="option"]')]
+    .filter((e) => visible(e) && !e.disabled && e.getAttribute("aria-disabled") !== "true");
+  const labels = (e) => [e.getAttribute("aria-label"), e.getAttribute("title"), e.innerText].filter(Boolean).map((s) => s.replace(/\s+/g, " ").trim());
+  const exactTemporary = (e) => labels(e).some((s) => /^(temporary|temporary chat|start temporary chat|turn on temporary chat|แชทชั่วคราว|เริ่มแชทชั่วคราว)$/i.test(s));
+  const inMenu = (e) => !!e.closest('[role="menu"],[role="listbox"],[role="dialog"],[data-radix-popper-content-wrapper]');
+  const candidates = clickables.filter((e) => exactTemporary(e) && (!menuOnly || inMenu(e) || /menuitem|option/.test(e.getAttribute("role") || "")));
+  candidates.sort((a, b) => Number(inMenu(b) || /menuitem|option/.test(b.getAttribute("role") || "")) - Number(inMenu(a) || /menuitem|option/.test(a.getAttribute("role") || "")));
+  if (!candidates.length) return "missing";
+  candidates[0].click();
+  return "clicked";
+}
+function pageChooseTemporaryPersonalization() {
+  const visible = (e) => !!(e && e.getClientRects().length);
+  const controls = [...document.querySelectorAll('button,[role="button"],[role="radio"],[role="option"],[role="menuitem"]')].filter(visible);
+  const label = (e) => `${e.getAttribute("aria-label") || ""} ${e.innerText || ""}`.replace(/\s+/g, " ").trim();
+  const option = controls.find((e) => /^(unpersonalized|continue without personalization|ไม่ปรับตามข้อมูลส่วนบุคคล|ไม่ปรับตามความชอบ)$/i.test(label(e)) ||
+    [/unpersonalized/i, /ไม่ปรับตามข้อมูลส่วนบุคคล/i, /ไม่ปรับตามความชอบ/i].some((re) => re.test(e.getAttribute("aria-label") || e.innerText || "")));
+  if (option) { option.click(); return "selected"; }
+  const dialogs = [...document.querySelectorAll('[role="dialog"],[role="menu"],[role="listbox"]')].filter(visible);
+  if (dialogs.some((e) => /personalized/i.test(e.innerText || "") && /unpersonalized/i.test(e.innerText || ""))) return "choice-required";
+  return "none";
+}
 
 async function run(tabId, func, args = []) {
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
   return r && r.result;
 }
 
-async function waitComplete(tabId, windowId, onStatus) {
+async function waitComplete(tabId, windowId, provider, onStatus) {
   for (let i = 0; i < 60; i++) {
     const t = await chrome.tabs.get(tabId);
     if (t.status === "complete") break; await sleep(500);
@@ -55,34 +119,69 @@ async function waitComplete(tabId, windowId, onStatus) {
   // Not signed in: give the user up to 5 minutes to sign in in that tab.
   let warned = false;
   for (let i = 0; i < 600; i++) {
-    if (await run(tabId, pageHasEditor)) return;
+    if (await run(tabId, pageHasEditor, [provider])) return;
     if (!warned && i > 6) {
       warned = true;
-      onStatus("Sign in to claude.ai in the opened tab (English or Thai is fine), then wait...");
+      onStatus(`Sign in to ${providerDetails(provider).label} in the opened tab, then wait...`);
+      try { await chrome.tabs.update(tabId, { active: true }); } catch (e) { /* ignore */ }
       if (windowId != null) try { await chrome.windows.update(windowId, { focused: true }); } catch (e) { /* ignore */ }
     }
     await sleep(500);
   }
-  throw new Error("MANUAL: claude.ai editor not found (not signed in?)");
+  throw new Error(`MANUAL: ${providerDetails(provider).label} editor not found (not signed in?)`);
 }
 
-export async function claudeStatus() {
-  const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
+export async function providerStatus(provider) {
+  const tabs = await chrome.tabs.query({ url: providerDetails(provider).match });
   return tabs.length ? "open" : "closed";
 }
 
-/** Open claude.ai (signed-in profile) as an Incognito chat. Reuses an existing claude.ai tab. */
-async function getTab(onStatus, own = false) {
+/** Open a fresh conversation in the selected signed-in web app. */
+async function getTab(provider, onStatus, own = false) {
+  const details = providerDetails(provider);
+  const disposable = own || details.freshTab === true;
   let t;
-  if (own) t = await chrome.tabs.create({ url: NEW, active: false });     // dedicated tab for parallel work
+  if (disposable) t = await chrome.tabs.create({ url: details.url, active: false });
   else {
-    [t] = await chrome.tabs.query({ url: "https://claude.ai/*" });
-    if (!t) t = await chrome.tabs.create({ url: NEW, active: false });
-    else await chrome.tabs.update(t.id, { url: NEW });
-  }        // fresh chat for every request
-  await sleep(800); await waitComplete(t.id, t.windowId, onStatus);
-  const r = await run(t.id, pageEnsureIncognito);
-  onStatus(r === "none" ? "Incognito chat button not found - continuing in a normal chat" : "Incognito chat on");
+    [t] = await chrome.tabs.query({ url: details.match });
+    if (!t) t = await chrome.tabs.create({ url: details.url, active: false });
+    else await chrome.tabs.update(t.id, { url: details.url });
+  }
+  try {
+    await sleep(800); await waitComplete(t.id, t.windowId, provider, onStatus);
+    if (details.temporary) {
+      let enabled = false, warned = false, clickedToggle = false, clickedMenuItem = false;
+      for (let i = 0; i < 240; i++) {
+        if (await run(t.id, pageTemporaryActive)) { enabled = true; break; }
+        if (!clickedToggle) {
+          const result = await run(t.id, pageClickTemporary, [false]);
+          clickedToggle = result === "clicked";
+          if (result === "active") { enabled = true; break; }
+        } else if (i > 3 && !clickedMenuItem) {
+          const result = await run(t.id, pageClickTemporary, [true]);
+          clickedMenuItem = result === "clicked";
+          if (result === "active") { enabled = true; break; }
+        }
+        if (!warned && i > 8) {
+          warned = true;
+          onStatus("เปิดโหมด Temporary Chat ในแท็บ ChatGPT ก่อนส่งคำขอ...");
+          try { await chrome.tabs.update(t.id, { active: true }); } catch (e) { /* ignore */ }
+          if (t.windowId != null) try { await chrome.windows.update(t.windowId, { focused: true }); } catch (e) { /* ignore */ }
+        }
+        await sleep(500);
+      }
+      if (!enabled) throw new Error("MANUAL: เปิดหรือยืนยันโหมด Temporary Chat ของ ChatGPT ไม่ได้");
+      onStatus("ChatGPT เปิด Temporary Chat แล้ว");
+      await sleep(300);
+      const personalization = await run(t.id, pageChooseTemporaryPersonalization);
+      if (personalization === "choice-required") throw new Error("MANUAL: ต้องเลือก Unpersonalized ในหน้าต่าง Temporary Chat ก่อนส่งคำสั่ง");
+    }
+  }
+  catch (e) { if (disposable) try { await chrome.tabs.remove(t.id); } catch (closeError) { /* already closed */ } throw e; }
+  if (provider === "claude") {
+    const r = await run(t.id, pageEnsureIncognito);
+    onStatus(r === "none" ? "Incognito chat option not found; continuing in a normal chat" : "Incognito chat on");
+  }
   await sleep(600);
   return t.id;
 }
@@ -99,31 +198,33 @@ async function sendViaDebugger(tabId, text) {
   } finally { try { await chrome.debugger.detach(target); } catch (e) { /* already detached */ } }
 }
 
-/** Ask Claude and return the reply text. Throws Error("MANUAL: ...") when automation can't work. */
-export async function askClaude(prompt, onStatus = () => {}, own = false) {
-  onStatus("Opening claude.ai (Incognito chat)...");
-  const tabId = await getTab(onStatus, own);
-  try { return await converse(tabId, prompt, onStatus); }
-  finally { if (own) try { await chrome.tabs.remove(tabId); } catch (e) { /* already closed */ } }
+/** Ask the selected web assistant. Throws Error("MANUAL: ...") when automation can't work. */
+export async function askAssistant(provider, prompt, onStatus = () => {}, own = false) {
+  const details = providerDetails(provider);
+  const disposable = own || details.freshTab === true;
+  onStatus(`Opening ${details.label}...`);
+  const tabId = await getTab(provider, onStatus, own);
+  try { return await converse(tabId, provider, prompt, onStatus); }
+  finally { if (disposable) try { await chrome.tabs.remove(tabId); } catch (e) { /* already closed */ } }
 }
 
-async function converse(tabId, prompt, onStatus) {
+async function converse(tabId, provider, prompt, onStatus) {
   onStatus("Sending request...");
-  let ok = (await run(tabId, pagePaste, [prompt])) === "ok";
-  if (ok) { await sleep(700); ok = (await run(tabId, pageSend)) === "ok"; }
+  let ok = (await run(tabId, pagePaste, [prompt, provider])) === "ok";
+  if (ok) { await sleep(700); ok = (await run(tabId, pageSend, [provider])) === "ok"; }
   if (!ok) { onStatus("Using keyboard fallback..."); await sendViaDebugger(tabId, prompt); }
-  onStatus("Claude is writing...");
+  onStatus(`${providerDetails(provider).label} is writing...`);
   let last = "", stable = 0, seen = false;
   for (let i = 0; i < 360; i++) {            // up to ~12 min (long scripts)
     await sleep(2000);
-    const r = await run(tabId, pageRead);
+    const r = await run(tabId, pageRead, [provider, assistantResponseSelector(provider)]);
     if (!r) continue;
     if (r.text) seen = true;
     if (seen && !r.streaming && r.text === last) { if (++stable >= 3) return r.text + (r.pres && r.pres.length ? "\n" + r.pres.join("\n") : ""); } else stable = 0;
     last = r.text;
-    onStatus(`Claude is writing... (${last.length} chars)`);
+    onStatus(`${providerDetails(provider).label} is writing... (${last.length} chars)`);
   }
-  throw new Error("MANUAL: timed out waiting for Claude");
+  throw new Error(`MANUAL: timed out waiting for ${providerDetails(provider).label}`);
 }
 
 /** Repair common chat-UI damage outside/inside strings: raw newlines, trailing commas, // comments, curly-quote delimiters. */

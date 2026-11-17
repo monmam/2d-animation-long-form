@@ -6,11 +6,11 @@ web pages are refused, because this server runs renders and approved scene code.
   GET  /ping
   POST /job                      {id, fmt, project}      validate + save project.json
   GET  /job/<id>                 status, log tail, which outputs exist
-  POST /job/<id>/run             {step: tts|stills|render|audio}   (one step at a time)
+  POST /job/<id>/run             {step: tts|stills|pilot|render|audio}   (one step at a time)
   POST /job/<id>/scene           {code}  save assistant-written scene as PENDING (not executed)
   GET  /job/<id>/scene           pending code (for the review gate)
   POST /job/<id>/scene/approve   user approved -> becomes scenes.py
-  GET  /job/<id>/file/<name>     contact_sheet.png | final.mp4 (Range supported)
+  GET  /job/<id>/file/<name>     contact_sheet.png | pilot.mp4 | final.mp4 (Range supported)
 """
 import ast, json, os, re, shutil, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -21,8 +21,8 @@ from validate import validate  # noqa: E402
 
 ROOT = os.environ.get("VIDEOMAKER_PROJECTS", os.path.expanduser("~/videomaker_projects"))
 PORT = int(os.environ.get("VIDEOMAKER_PORT", "8765"))
-FILES = {"contact_sheet.png": "image/png", "final.mp4": "video/mp4", "video.mp4": "video/mp4"}
-STEPS = {"tts", "stills", "render", "audio"}
+FILES = {"contact_sheet.png": "image/png", "pilot.mp4": "video/mp4", "final.mp4": "video/mp4", "video.mp4": "video/mp4"}
+STEPS = {"tts", "stills", "pilot", "render", "audio"}
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Static screen for assistant-written scene code. Not a sandbox: the user still reviews the code before approving.
 BAD_CODE = re.compile(r"\b(import|open|exec|eval|compile|globals|locals|getattr|setattr|delattr|input|breakpoint|"
@@ -67,6 +67,7 @@ def status(i):
             "log": log, "shots_total": meta.get("shots", 0), "shots_done": shots_done,
             "has": {"tts": os.path.exists(os.path.join(d, "audio", "lines.json")),
                     "stills": os.path.exists(os.path.join(d, "contact_sheet.png")),
+                    "pilot": os.path.exists(os.path.join(d, "pilot.mp4")),
                     "render": os.path.exists(os.path.join(d, "video.mp4")),
                     "audio": os.path.exists(os.path.join(d, "final.mp4"))},
             "scene_pending": os.path.exists(os.path.join(d, "scenes.pending.py")),
@@ -194,7 +195,7 @@ class H(BaseHTTPRequestHandler):
                 json.dump({"fmt": data.get("fmt"), "title": data["project"].get("title", ""),
                            "shots": r["stats"]["shots"], "words": r["stats"]["words"]}, f)
             # stale outputs from an earlier version of the script
-            for old in ("contact_sheet.png", "video.mp4", "final.mp4"):
+            for old in ("contact_sheet.png", "pilot.mp4", "video.mp4", "final.mp4"):
                 try: os.remove(os.path.join(jdir(i), old))
                 except OSError: pass
             return self.send(200, r)

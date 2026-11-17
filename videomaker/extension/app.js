@@ -1,4 +1,7 @@
-import { askClaude, extractJSON, extractCode, claudeStatus } from "./assistant.js";
+import { askAssistant, extractJSON, extractCode, providerStatus } from "./assistant.js";
+import { providerDetails } from "./providers.mjs";
+import { MAX_PARALLEL_TABS, parallelTaskCount } from "./parallelism.mjs";
+import { recoverInterruptedState } from "./recovery.mjs";
 import * as P from "./prompts.js";
 
 const SERVER = "http://127.0.0.1:8765";
@@ -8,12 +11,23 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const words = (t) => (t.trim().match(/\S+/g) || []).length;
 
-let S = { step: 0, fmt: "short", mode: "suggest", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
-          facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "" };
-let T = { busy: false, msg: "", err: "", log: [], server: false, claude: "closed", job: null, checks: [false, false, false, false] };
+let S = { step: 0, fmt: "short", mode: "suggest", aiProvider: "claude", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
+          facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false };
+let T = { busy: false, msg: "", err: "", log: [], server: false, providers: { claude: "closed", chatgpt: "closed" }, job: null, checks: [false, false, false, false] };
 
 const save = () => chrome.storage.local.set({ S });
-async function load() { const r = await chrome.storage.local.get("S"); if (r.S) S = { ...S, ...r.S }; }
+async function load() {
+  const r = await chrome.storage.local.get("S");
+  if (!r.S) return;
+  S = recoverInterruptedState({ ...S, ...r.S });
+  if (S.step === 3) {
+    const total = (S.needs || []).length;
+    const done = (S.scenesDone || []).length;
+    T.msg = S.proj
+      ? `กู้คืนงานเดิมแล้ว · ฉากเสร็จ ${done}/${total} · กดเริ่ม/ทำต่อเพื่อทำเฉพาะส่วนที่เหลือ`
+      : "กู้คืนสคริปต์แล้ว · กดเริ่ม/ทำต่อเพื่อทำงานต่อ";
+  }
+}
 
 // ---------- server ----------
 async function api(path, method = "GET", body) {
@@ -23,37 +37,45 @@ async function api(path, method = "GET", body) {
 }
 async function ping() {
   try { T.server = (await api("/ping")).ok; } catch { T.server = false; }
-  try { T.claude = await claudeStatus(); } catch { T.claude = "closed"; }
+  for (const p of ["claude", "chatgpt"]) try { T.providers[p] = await providerStatus(p); } catch { T.providers[p] = "closed"; }
 }
 
 // ---------- assistant with manual fallback ----------
 function manual(prompt, err) {
   return new Promise((res, rej) => {
+    const provider = providerDetails(S.aiProvider);
+    const manualStep = S.aiProvider === "chatgpt" ? " ก่อนวางคำสั่ง ให้เปิดโหมด Temporary Chat ในหน้า ChatGPT ด้วย" : "";
     const m = $("#modal"); m.hidden = false;
     m.innerHTML = `<div><h2>ทำเอง 2 ขั้นตอน</h2>
-      <p class="mut">ระบบคุยกับ Claude อัตโนมัติไม่ได้ สาเหตุที่ระบบรายงาน:</p>
+      <p class="mut">ระบบคุยกับ ${esc(provider.label)} อัตโนมัติไม่ได้ สาเหตุที่ระบบรายงาน:</p>
       <pre id="merr"></pre>
       <p><button class="pri" id="mretry">ลองอัตโนมัติอีกครั้ง</button></p>
-      <p class="mut">หรือทำเอง: คัดลอกคำสั่งไปวางใน claude.ai แล้วนำคำตอบมาวางกลับที่นี่</p>
-      <p><button id="mcopy">1) คัดลอกคำสั่ง</button> <button id="mopen">เปิด claude.ai</button></p>
-      <textarea id="mans" placeholder="2) วางคำตอบของ Claude ที่นี่" style="min-height:160px"></textarea>
+      <p class="mut">หรือคัดลอกคำสั่งไปวางใน ${esc(provider.label)} แล้วนำคำตอบมาวางกลับที่นี่${esc(manualStep)}</p>
+      <p><button id="mcopy">1) คัดลอกคำสั่ง</button> <button id="mopen">เปิด ${esc(provider.label)}</button></p>
+      <textarea id="mans" placeholder="2) วางคำตอบของ ${esc(provider.label)} ที่นี่" style="min-height:160px"></textarea>
       <div class="actions"><button class="pri" id="mok">ใช้คำตอบนี้</button><button id="mno">ยกเลิก</button></div></div>`;
     $("#merr").textContent = String(err && err.message || err || "unknown");
     $("#mretry").onclick = () => { m.hidden = true; rej(new Error("RETRY")); };
     $("#mcopy").onclick = () => navigator.clipboard.writeText(prompt);
-    $("#mopen").onclick = () => chrome.tabs.create({ url: "https://claude.ai/new?incognito" });
+    $("#mopen").onclick = () => chrome.tabs.create({ url: provider.url });
     $("#mok").onclick = () => { const v = $("#mans").value.trim(); if (!v) return; m.hidden = true; res(v); };
     $("#mno").onclick = () => { m.hidden = true; rej(new Error("ยกเลิก")); };
   });
 }
 async function ask(prompt, own = false) {
   for (;;) {
-    try { return await askClaude(prompt, (s) => { T.msg = s; draw(); }, own); }
+    try { return await askAssistant(S.aiProvider, prompt, (s) => { T.msg = s; draw(); }, own); }
     catch (e) {
       try { return await manual(prompt, e); }
       catch (e2) { if (e2.message !== "RETRY") throw e2; }
     }
   }
+}
+async function askParallel(prompts, own = false) {
+  const report = (s) => { T.msg = `${prompts.length} แท็บขนาน · ${s}`; draw(); };
+  const results = await Promise.allSettled(prompts.map((prompt) =>
+    askAssistant(S.aiProvider, prompt, report, own)));
+  return Promise.all(results.map((r, i) => r.status === "fulfilled" ? r.value : ask(prompts[i], own)));
 }
 const logl = (s) => { T.log.push(s); T.msg = s; draw(); };
 async function wrap(fn) {
@@ -66,8 +88,16 @@ function go(n) { S.step = n; T.err = ""; save(); draw(); }
 
 // ---------- actions ----------
 async function suggest(more) {
-  const r = extractJSON(await ask(P.topics(S.fmt, S.seen)));
-  const list = (r.topics || []).filter((t) => t && t.title).slice(0, 8);
+  const batches = P.topicBatches(S.fmt, S.seen);
+  logl(`${providerDetails(S.aiProvider).label} เปิด ${batches.length} แท็บเพื่อหาไอเดียคนละแนวพร้อมกัน`);
+  const replies = await askParallel(batches, true);
+  const candidates = replies.flatMap((reply) => extractJSON(reply).topics || []);
+  const titles = new Set();
+  const list = candidates.filter((t) => {
+    const key = String(t && t.title || "").trim().toLocaleLowerCase();
+    if (!key || titles.has(key)) return false;
+    titles.add(key); return true;
+  }).slice(0, 8);
   if (!list.length) throw new Error("ไม่ได้หัวข้อ ลองใหม่");
   S.topics = list; S.seen.push(...list.map((t) => t.title)); S.topic = null; go(1);
 }
@@ -77,7 +107,7 @@ async function makeScript() {
   if (!r.script) throw new Error("คำตอบไม่มีสคริปต์");
   S.title = r.title || topic; S.ytTitle = r.youtube_title || S.title; S.desc = r.description || "";
   S.script = r.script; S.facts = [...(r.facts_to_verify || []), ...(S.topic.fact_checks || [])];
-  S.factsOk = S.facts.map(() => false); S.proj = null; S.posted = ""; go(2);
+  S.factsOk = S.facts.map(() => false); S.proj = null; S.posted = ""; S.forceSceneRefresh = false; S.visualFeedback = ""; go(2);
 }
 async function postJob(proj) {
   return api("/job", "POST", { id: S.jobId, fmt: S.fmt, project: proj });
@@ -100,34 +130,45 @@ async function runStep(step) {
   return s;
 }
 const hash = (t) => { let h = 0; for (const c of t) h = (h * 31 + c.charCodeAt(0)) | 0; return String(h); };
-// The server keeps ONE pending scene file, so post+approve must run one at a time (writing in Claude can overlap).
+// The server keeps ONE pending scene file, so post+approve must run one at a time (assistant writing can overlap).
 let postLock = Promise.resolve();
 const locked = (fn) => { const r = postLock.then(fn, fn); postLock = r.catch(() => {}); return r; };
-async function makeScene(n) {
+async function makeScene(n, feedback = "") {
+  let retryError = "";
   for (let k = 0; k < 3; k++) {
-    logl(`Claude เขียนโค้ดฉากใหม่: ${n.name}`);
-    let code; try { code = extractCode(await ask(P.scene(n.name, String(n.description || "")), true)); } catch (e) { continue; }
-    const done = await locked(async () => {
+    logl(`${providerDetails(S.aiProvider).label} เขียนโค้ดฉากใหม่: ${n.name}`);
+    let code; try { code = extractCode(await ask(P.scene(n.name, String(n.description || ""), feedback, retryError), true)); }
+    catch (e) { retryError = String(e.message || e); continue; }
+    const result = await locked(async () => {
     const sr = await api(`/job/${S.jobId}/scene`, "POST", { code });
     if (!sr.ok) { const m = /line (\d+)/.exec(sr.data.error || ""); const ln = m ? code.split("\n")[+m[1] - 1] : "";
-      logl("โค้ดฉากไม่ผ่านการตรวจ (ลองใหม่): " + (sr.data.error || "") + (ln ? "  >> " + JSON.stringify(ln.slice(0, 80)) : "")); return false; }
+      retryError = sr.data.error || "code rejected";
+      logl("โค้ดฉากไม่ผ่านการตรวจ (จะบอกสาเหตุให้ ChatGPT/Claude แก้): " + retryError + (ln ? "  >> " + JSON.stringify(ln.slice(0, 80)) : "")); return false; }
     const ap = await api(`/job/${S.jobId}/scene/approve`, "POST", {});
-    if (ap.ok) { S.scenesDone.push(n.name); save(); logl(`ฉาก ${n.name} พร้อมแล้ว`); return true; }
-    return false;
+    if (ap.ok) { S.scenesDone.push(n.name); await save(); logl(`ฉาก ${n.name} พร้อมแล้ว`); return { done: true }; }
+    retryError = ap.data.error || "scene approval failed";
+    return { done: false };
     });
-    if (done) return true;
+    if (result.done) return true;
   }
   return false;
 }
-// Write up to 3 scenes at once, each in its own claude.ai tab.
-async function makeScenes(list, width = 3) {
+// One assistant tab per independent scene, with a hard ten-tab cap.
+async function makeScenes(list, feedback = "") {
   const q = [...list];
-  await Promise.all(Array.from({ length: Math.min(width, q.length) }, async () => { for (let n; (n = q.shift()); ) await makeScene(n); }));
+  const count = parallelTaskCount(q.length);
+  logl(`${providerDetails(S.aiProvider).label} เปิด ${count} แท็บเพื่อสร้าง ${q.length} ฉากพร้อมกัน (จำกัด ${MAX_PARALLEL_TABS} แท็บ)`);
+  const workers = Array.from({ length: count }, async () => {
+    let good = true;
+    for (let n; (n = q.shift()); ) if (!(await makeScene(n, feedback))) good = false;
+    return good;
+  });
+  return (await Promise.all(workers)).every(Boolean);
 }
 // Resumable: everything finished is remembered (S.proj, S.scenesDone, S.posted) and on disk (scenes.py, audio, stills).
 async function build() {
   S.jobId = S.jobId || "j" + Date.now().toString(36);
-  T.log = []; save();
+  T.log = []; await save();
   const sig = hash(S.fmt + "|" + S.title + "|" + S.script);
   let errors = null, ok = false;
   if (S.proj && S.projSig === sig && S.posted === sig) { ok = true; logl("ทำต่อจากที่ค้างไว้ (ข้ามงานที่เสร็จแล้ว)"); }
@@ -135,16 +176,16 @@ async function build() {
     let proj = null, needs;
     if (S.proj && S.projSig === sig && !errors) { proj = S.proj; needs = S.needs || []; logl("ใช้การแบ่งช็อตที่ทำไว้แล้ว"); }
     else {
-      logl(round ? `Claude แก้ไฟล์ตามข้อผิดพลาด (รอบ ${round})` : "Claude แบ่งสคริปต์เป็นช็อต");
+      logl(round ? `${providerDetails(S.aiProvider).label} แก้ไฟล์ตามข้อผิดพลาด (รอบ ${round})` : `${providerDetails(S.aiProvider).label} แบ่งสคริปต์เป็นช็อต`);
       const hasShots = (v) => Array.isArray(v.shots) && v.shots.length > 0;
       let reply = "";
       for (let k = 0; k < 2 && !proj; k++) {   // the reply must be the WHOLE project; retry once if not
         reply = await ask(P.project(S.fmt, S.script, S.title, errors));
-        try { proj = extractJSON(reply, hasShots); } catch (e) { logl("คำตอบของ Claude ไม่ใช่ไฟล์โปรเจกต์เต็ม (ขอใหม่): " + String(e.message).slice(0, 120)); }
+        try { proj = extractJSON(reply, hasShots); } catch (e) { logl(`คำตอบของ ${providerDetails(S.aiProvider).label} ไม่ใช่ไฟล์โปรเจกต์เต็ม (ขอใหม่): ` + String(e.message).slice(0, 120)); }
       }
-      if (!proj) throw new Error("Claude ไม่ส่งไฟล์โปรเจกต์ที่มี shots กลับมา ลองกด เริ่ม/ทำต่อ อีกครั้ง");
+      if (!proj) throw new Error(`${providerDetails(S.aiProvider).label} ไม่ส่งไฟล์โปรเจกต์ที่มี shots กลับมา ลองกด เริ่ม/ทำต่อ อีกครั้ง`);
       needs = Array.isArray(proj.needs_scenes) ? proj.needs_scenes : []; delete proj.needs_scenes;
-      S.proj = proj; S.needs = needs; S.projSig = sig; S.posted = ""; save();
+      S.proj = proj; S.needs = needs; S.projSig = sig; S.posted = ""; await save();
     }
     let r = await postJob(proj);                       // creates job dir (may 422 if new sets are missing)
     for (let pass = 0; pass < 4; pass++) {
@@ -161,14 +202,37 @@ async function build() {
       r = await postJob(proj);
       if (r.ok) break;
     }
-    if (r.ok) { ok = true; S.posted = sig; save(); T.job = { warnings: r.data.warnings, stats: r.data.stats }; }
+    if (r.ok) {
+      ok = true; S.posted = sig; await save(); T.job = { warnings: r.data.warnings, stats: r.data.stats };
+      if (S.forceSceneRefresh) {
+        logl("ปรับฉากตาม feedback และสร้างภาพตัวอย่างใหม่");
+        if (!(await makeScenes(needs, S.visualFeedback))) throw new Error("สร้างฉากตาม feedback ไม่ครบ ลองกดเริ่ม/ทำต่ออีกครั้ง");
+        S.forceSceneRefresh = false; await save();
+      }
+    }
     else { errors = r.data.errors || [r.data.error || "unknown"]; S.proj = null; }
   }
   if (!ok) throw new Error("ไฟล์โปรเจกต์ไม่ผ่านการตรวจ:\n- " + (errors || []).join("\n- "));
   let has = ((await api(`/job/${S.jobId}`)).data || {}).has || {};
   if (!has.tts) { logl("สร้างเสียงพากย์ (TTS)"); await runStep("tts"); } else logl("เสียงพากย์เสร็จแล้ว ข้าม");
   if (!has.stills) { logl("วาดภาพตัวอย่างทุกช็อต"); await runStep("stills"); } else logl("ภาพตัวอย่างเสร็จแล้ว ข้าม");
+  if (!has.pilot) { logl("เรนเดอร์ตัวอย่างเคลื่อนไหว 20 วินาที"); await runStep("pilot"); } else logl("ตัวอย่างเคลื่อนไหวเสร็จแล้ว ข้าม");
+  S.visualFeedback = ""; save();
   go(4);
+}
+async function reviseVisuals() {
+  const feedback = S.visualFeedback.trim();
+  if (!feedback) throw new Error("เขียนจุดที่อยากให้ปรับก่อน");
+  if (!S.proj) throw new Error("ไม่พบ project.json สำหรับปรับงาน");
+  logl(`${providerDetails(S.aiProvider).label} ปรับช็อตตาม feedback`);
+  const current = { ...S.proj, needs_scenes: S.needs };
+  const reply = await ask(P.reviseProject(S.fmt, S.script, S.title, current, feedback));
+  const revised = extractJSON(reply, (v) => Array.isArray(v.shots) && v.shots.length > 0);
+  const needs = Array.isArray(revised.needs_scenes) ? revised.needs_scenes : S.needs;
+  delete revised.needs_scenes;
+  S.proj = revised; S.needs = needs; S.posted = ""; S.scenesDone = [];
+  S.forceSceneRefresh = true; S.visualFeedback = feedback;
+  save(); go(3); await build();
 }
 async function render() {
   const has = ((await api(`/job/${S.jobId}`)).data || {}).has || {};
@@ -176,24 +240,31 @@ async function render() {
   if (!has.audio) { logl("ผสมเสียง"); await runStep("audio"); } else logl("ผสมเสียงเสร็จแล้ว ข้าม");
   T.checks = [false, false, false, false]; go(6);
 }
-function reset() { S = { ...S, step: 0, topics: [], topic: null, script: "", jobId: "", scenesDone: [], own: "", proj: null, needs: [], projSig: "", posted: "" }; T.log = []; save(); draw(); }
+function reset() { S = { ...S, step: 0, topics: [], topic: null, script: "", jobId: "", scenesDone: [], own: "", proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false }; T.log = []; save(); draw(); }
 
 // ---------- views ----------
 const view = {
   0() {
+    const providerChoice = (name) => {
+      const d = providerDetails(name); const open = T.providers[name] === "open";
+      const mode = d.temporary ? " · แชทชั่วคราว เปิดแท็บแยกได้" : "";
+      return `<button class="choice ${S.aiProvider === name ? "sel" : ""}" data-provider="${name}"><b>${d.label}</b>ใช้หน้าเว็บที่ล็อกอินอยู่${mode}${open ? " · พบแท็บแล้ว" : " · ยังไม่พบแท็บ (ระบบจะเปิดให้)"}</button>`;
+    };
     return `<div class="card"><h2>ขั้นที่ 1 · เลือกแบบวิดีโอ</h2>
       <div class="row">
         <button class="choice ${S.fmt === "short" ? "sel" : ""}" data-fmt="short"><b>Short ~2 นาที</b>สคริปต์ ~300 คำ</button>
         <button class="choice ${S.fmt === "long" ? "sel" : ""}" data-fmt="long"><b>Long 8-10 นาที</b>สคริปต์ ~1,350 คำ (เรนเดอร์นานกว่า)</button></div>
       <p class="mut">เสียงพากย์เป็นภาษาอังกฤษเท่านั้น</p></div>
+    <div class="card"><h2>ผู้ช่วย AI</h2><div class="row">${providerChoice("claude")}${providerChoice("chatgpt")}</div>
+      <p class="mut">ใช้บัญชีเว็บที่ล็อกอินอยู่; ถ้าระบบส่งคำสั่งอัตโนมัติไม่ได้ จะเปิดช่องคัดลอก/วางให้</p></div>
     <div class="card"><h2>หัวข้อ</h2>
       <div class="row">
-        <button class="choice ${S.mode === "suggest" ? "sel" : ""}" data-mode="suggest"><b>ให้ระบบเสนอหัวข้อ</b>Claude เสนอ 5 เรื่องจริง</button>
+        <button class="choice ${S.mode === "suggest" ? "sel" : ""}" data-mode="suggest"><b>ให้ระบบเสนอหัวข้อ</b>${providerDetails(S.aiProvider).label} เสนอ 5 เรื่องจริง</button>
         <button class="choice ${S.mode === "own" ? "sel" : ""}" data-mode="own"><b>ฉันมีหัวข้อเอง</b>พิมพ์หัวข้อเอง</button></div>
       ${S.mode === "own" ? `<p><input type="text" id="own" placeholder="เช่น The man who sold the Eiffel Tower" value="${esc(S.own)}"></p>` : ""}</div>
     <div class="card"><h2>ความพร้อม</h2>
       <p><span class="dot ${T.server ? "ok" : ""}"></span>โปรแกรมในเครื่อง ${T.server ? "พร้อม" : "ยังไม่เปิด — รันคำสั่ง <code>./vm.sh serve</code> ในโฟลเดอร์ videomaker"}</p>
-      <p><span class="dot ${T.claude === "open" ? "ok" : ""}"></span>claude.ai (Incognito chat) ${T.claude === "open" ? "เปิดอยู่" : "ยังไม่เปิด (จะเปิดแท็บให้เอง ต้องล็อกอิน claude.ai ไว้ก่อน)"}</p>
+      <p><span class="dot ${T.providers[S.aiProvider] === "open" ? "ok" : ""}"></span>${providerDetails(S.aiProvider).label} ${T.providers[S.aiProvider] === "open" ? "มีแท็บเปิดอยู่" : "ยังไม่เปิด (ระบบจะเปิดให้; ต้องล็อกอินก่อนใช้งาน)"}</p>
       <div class="actions"><button class="pri" id="start" ${T.server && !T.busy ? "" : "disabled"}>เริ่มเลย →</button><button id="recheck">ตรวจใหม่</button></div></div>`;
   },
   1() {
@@ -216,7 +287,7 @@ const view = {
     <div class="card"><h2>ชื่อ+คำอธิบาย YouTube</h2>
       <p><input type="text" id="yt" value="${esc(S.ytTitle)}"></p><textarea id="desc" style="min-height:90px">${esc(S.desc)}</textarea></div>
     <div class="actions"><button class="pri" id="approve" ${all && inr && !T.busy ? "" : "disabled"}>อนุมัติสคริปต์ → สร้างวิดีโอ</button>
-      <button id="regen" ${T.busy ? "disabled" : ""}>ให้ Claude เขียนใหม่</button><button id="back">← หัวข้อ</button></div>
+      <button id="regen" ${T.busy ? "disabled" : ""}>ให้ ${providerDetails(S.aiProvider).label} เขียนใหม่</button><button id="back">← หัวข้อ</button></div>
       ${all && inr ? "" : '<p class="mut">ปุ่มอนุมัติจะเปิดเมื่อจำนวนคำอยู่ในช่วง และติ๊กตรวจข้อเท็จจริงครบ</p>'}`;
   },
   3() {
@@ -229,9 +300,11 @@ const view = {
   },
   4() {
     return `<div class="card"><h2>ขั้นที่ 5 · ตรวจภาพตัวอย่าง (ด่านที่ 2)</h2>
-      <p class="mut">ภาพแรกของทุกช็อต ตรวจตัวละคร ตัวหนังสือ ฉากหลัง</p>
+      <p class="mut">ตรวจภาพตัวอย่างหนึ่งภาพต่อช็อต และ pilot ช่วงเปิดเรื่องประมาณ 20 วินาที เพื่อดูตัวละคร แสง ฉาก การเคลื่อนไหว และจังหวะตัดต่อ (pilot ยังไม่มีเสียง)</p>
       <img src="${SERVER}/job/${S.jobId}/file/contact_sheet.png?t=${Date.now()}" alt="contact sheet">
-      <div class="actions"><button class="pri" id="to-render">ภาพโอเค → เรนเดอร์</button><button id="rebuild">สร้างใหม่ทั้งหมด (แบ่งช็อต+เขียนฉากใหม่)</button><button id="back">← แก้สคริปต์</button></div></div>`;
+      <h3>ตัวอย่างเคลื่อนไหว · ประมาณ 20 วินาที</h3><video controls src="${SERVER}/job/${S.jobId}/file/pilot.mp4?t=${Date.now()}"></video>
+      <label for="visual-feedback">จุดที่ยังไม่เหมือนที่ต้องการ</label><textarea id="visual-feedback" placeholder="เช่น เพิ่มแสงโคมอุ่น ฉากหลังให้มีรายละเอียดขึ้น ตัวละครขยับเป็นจังหวะชัด และเปลี่ยนภาพตามประโยค">${esc(S.visualFeedback)}</textarea>
+      <div class="actions"><button class="pri" id="to-render">ผ่านสไตล์ → เรนเดอร์เต็ม</button><button id="revise" ${T.busy || !S.visualFeedback.trim() ? "disabled" : ""}>ให้ ${providerDetails(S.aiProvider).label} ปรับแล้วทำตัวอย่างใหม่</button><button id="rebuild">สร้างใหม่ทั้งหมด</button><button id="back">← แก้สคริปต์</button></div></div>`;
   },
   5() {
     const j = T.job || {}, total = j.shots_total || 0, done = j.shots_done || 0;
@@ -260,8 +333,8 @@ const view = {
 function draw() {
   $("#stepper").innerHTML = STEPS.map((s, i) => `<li class="${i === S.step ? "on" : i < S.step ? "done" : ""}">${s}</li>`).join("");
   const err = T.err ? `<div class="card"><p class="badc"><b>มีปัญหา</b></p><pre id="errbox">${esc(T.err)}</pre><div class="actions"><button id="copyerr">คัดลอกข้อความนี้</button></div></div>` : "";
-  const busyNote = T.busy && S.step < 3 ? `<div class="card"><p><span class="spin"></span>${esc(T.msg || "รอ Claude…")}</p></div>` : "";
-  const keep = document.activeElement && ["own", "title", "script", "yt", "desc"].includes(document.activeElement.id);
+  const busyNote = T.busy && S.step < 3 ? `<div class="card"><p><span class="spin"></span>${esc(T.msg || `รอ ${providerDetails(S.aiProvider).label}…`)}</p></div>` : "";
+  const keep = document.activeElement && ["own", "title", "script", "yt", "desc", "visual-feedback"].includes(document.activeElement.id);
   if (keep) return;                      // don't wipe what the user is typing
   const sel = window.getSelection && window.getSelection();
   if (sel && !sel.isCollapsed && $("#main").contains(sel.anchorNode)) return;   // user is selecting text to copy
@@ -276,12 +349,14 @@ function draw() {
 function bind() {
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = fn; };
   document.querySelectorAll("[data-fmt]").forEach((b) => (b.onclick = () => { S.fmt = b.dataset.fmt; save(); draw(); }));
+  document.querySelectorAll("[data-provider]").forEach((b) => (b.onclick = () => { S.aiProvider = b.dataset.provider; save(); draw(); }));
   document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; save(); draw(); }));
   document.querySelectorAll("[data-topic]").forEach((b) => (b.onclick = () => { S.topic = S.topics[+b.dataset.topic]; draw(); }));
   document.querySelectorAll("[data-fact]").forEach((b) => (b.onchange = () => { S.factsOk[+b.dataset.fact] = b.checked; save(); draw(); }));
   document.querySelectorAll("[data-chk]").forEach((b) => (b.onchange = () => { T.checks[+b.dataset.chk] = b.checked; draw(); }));
   const own = $("#own"); if (own) own.oninput = () => { S.own = own.value; save(); };
   const sc = $("#script"); if (sc) sc.oninput = () => { S.script = sc.value; save(); updateMeter(); };
+  const fb = $("#visual-feedback"); if (fb) fb.oninput = () => { S.visualFeedback = fb.value; save(); const b = $("#revise"); if (b) b.disabled = T.busy || !fb.value.trim(); };
   for (const [id, key] of [["title", "title"], ["yt", "ytTitle"], ["desc", "desc"]]) { const e = document.getElementById(id); if (e) e.oninput = () => { S[key] = e.value; save(); }; }
   const copy = async (text, btn) => {
     try { await navigator.clipboard.writeText(text); }
@@ -302,7 +377,8 @@ function bind() {
   on("regen", () => wrap(makeScript));
   on("approve", () => { go(3); wrap(build); });
   on("build", () => wrap(build));
-  on("rebuild", () => { S.proj = null; S.posted = ""; S.projSig = ""; S.scenesDone = []; save(); go(3); wrap(build); });
+  on("rebuild", () => { S.proj = null; S.posted = ""; S.projSig = ""; S.scenesDone = []; S.forceSceneRefresh = true; save(); go(3); wrap(build); });
+  on("revise", () => { go(3); wrap(reviseVisuals); });
   on("to-render", () => { go(5); wrap(render); });
   on("render", () => wrap(render));
   on("back", () => go(Math.max(0, S.step === 3 || S.step === 4 || S.step === 6 ? 2 : S.step - 1)));
@@ -318,7 +394,9 @@ function updateMeter() {
 }
 
 (async () => {
-  await load(); await ping(); draw();
-  if (T.server && S.jobId && (S.step === 3 || S.step === 5)) wrap(S.step === 3 ? build : render);   // reopened mid-run: continue automatically
+  await load(); await ping();
+  if (T.server && S.jobId && S.step === 5)
+    T.err = "พบงานเรนเดอร์ที่ค้างจากการเปิดก่อนหน้า ระบบหยุดรอแล้ว กดเรนเดอร์/ทำต่อเมื่อต้องการทำงานต่อ";
+  draw();
   setInterval(async () => { if (S.step === 0 && !T.busy && !document.activeElement?.id) { await ping(); draw(); } }, 5000);
 })();

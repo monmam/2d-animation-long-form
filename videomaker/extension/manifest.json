@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "Videomaker Auto",
-  "version": "1.3.22",
-  "description": "Pick a topic, review the script, make a 2D ink-style English video, check it, then upload yourself.",
+  "name": "Videomaker Auto: ChatGPT + Claude",
+  "version": "1.3.34",
+  "description": "Create a 2D ink-style video with ChatGPT or Claude, review a pilot, then render.",
   "permissions": ["storage", "unlimitedStorage", "tabs", "scripting", "debugger"],
-  "host_permissions": ["https://claude.ai/*", "http://127.0.0.1:8765/*"],
+  "host_permissions": ["https://claude.ai/*", "https://chatgpt.com/*", "http://127.0.0.1:8765/*"],
   "background": { "service_worker": "sw.js" },
-  "action": { "default_title": "Videomaker Auto" }
+  "action": { "default_title": "Videomaker Auto: ChatGPT + Claude" }
 }

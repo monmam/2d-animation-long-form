@@ -19,12 +19,14 @@ button.choice{text-align:left;padding:16px;line-height:1.4}button.choice.sel{out
 button.choice b{display:block;font-size:18px}
 input[type=text],textarea{width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 textarea{min-height:300px;line-height:1.5}
+textarea#visual-feedback{min-height:110px}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--bad);margin-right:6px}.dot.ok{background:var(--ok)}
 .meter{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin:6px 0}.meter>i{display:block;height:100%;background:var(--pri)}
 .good{color:var(--ok)}.badc{color:var(--bad)}.warnc{color:var(--warn)}
 label.chk{display:flex;gap:10px;align-items:flex-start;padding:6px 0}label.chk input{margin-top:5px;transform:scale(1.25)}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;max-height:340px;font-size:13px;white-space:pre-wrap}
 img,video{max-width:100%;border-radius:10px;border:1px solid var(--line)}
+.card video{width:100%}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--pri);border-radius:50%;animation:s 1s linear infinite;vertical-align:-2px;margin-right:8px}
 @keyframes s{to{transform:rotate(360deg)}}
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center}

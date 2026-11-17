@@ -9,6 +9,7 @@ BUILTIN_SETS = {"office", "sky", "flat"}
 VOICE_NAMES = {"narrator", "george", "puck", "fenrir", "lewis", "fable", "michael"}
 WPM = 150
 TARGETS = {"short": (200, 380), "long": (1050, 1650)}   # words: ~1.4-2.5 min / ~7-11 min
+MIN_CUSTOM_SCENE_SETS = {"short": 4, "long": 6}
 # Letters, digits, common punctuation incl. curly quotes and dashes. No other scripts.
 OK_TEXT = re.compile(r"^[A-Za-z0-9\s.,;:!?'\"()\-‘’“”–—…$%&/+#@*=]+$")
 
@@ -29,6 +30,7 @@ def validate(proj, fmt=None, extra_sets=()):
     words = 0
     sets = BUILTIN_SETS | set(extra_sets)
     unknown_sets = set()
+    custom_scene_sets = set()
     for i, sh in enumerate(shots):
         tag = f"shot {i}"
         if not isinstance(sh, dict) or sh.get("kind") not in KINDS:
@@ -39,6 +41,8 @@ def validate(proj, fmt=None, extra_sets=()):
         if sh["kind"] in ("scene", "insert", "map"):
             st = sh.get("set", "office")
             if st not in sets: unknown_sets.add(st)
+            if sh["kind"] == "scene" and st not in BUILTIN_SETS:
+                custom_scene_sets.add(st)
             for w in sh.get("chars", []):
                 if w not in cast: err.append(f"{tag}: char '{w}' not in cast")
             if not lines: warn.append(f"{tag}: scene with no lines (silent)")
@@ -57,7 +61,12 @@ def validate(proj, fmt=None, extra_sets=()):
             words += len(t.split())
     for st in sorted(unknown_sets):
         err.append(f"scene set '{st}' does not exist (built-in: office, sky, flat; or approve new scene code first)")
-    stats = {"words": words, "est_minutes": round(words / WPM, 1), "shots": len(shots)}
+    if fmt in MIN_CUSTOM_SCENE_SETS:
+        minimum = MIN_CUSTOM_SCENE_SETS[fmt]
+        if len(custom_scene_sets) < minimum:
+            err.append(f"need at least {minimum} distinct custom scene backgrounds for {fmt}; found {len(custom_scene_sets)}")
+    stats = {"words": words, "est_minutes": round(words / WPM, 1), "shots": len(shots),
+             "custom_scene_sets": len(custom_scene_sets)}
     if fmt in TARGETS:
         lo, hi = TARGETS[fmt]
         if words < lo: err.append(f"script too short for {fmt}: {words} words (need {lo}-{hi})")
