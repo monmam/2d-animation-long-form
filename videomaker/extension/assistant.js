@@ -72,10 +72,14 @@ export async function claudeStatus() {
 }
 
 /** Open claude.ai (signed-in profile) as an Incognito chat. Reuses an existing claude.ai tab. */
-async function getTab(onStatus) {
-  let [t] = await chrome.tabs.query({ url: "https://claude.ai/*" });
-  if (!t) t = await chrome.tabs.create({ url: NEW, active: false });
-  else await chrome.tabs.update(t.id, { url: NEW });        // fresh chat for every request
+async function getTab(onStatus, own = false) {
+  let t;
+  if (own) t = await chrome.tabs.create({ url: NEW, active: false });     // dedicated tab for parallel work
+  else {
+    [t] = await chrome.tabs.query({ url: "https://claude.ai/*" });
+    if (!t) t = await chrome.tabs.create({ url: NEW, active: false });
+    else await chrome.tabs.update(t.id, { url: NEW });
+  }        // fresh chat for every request
   await sleep(800); await waitComplete(t.id, t.windowId, onStatus);
   const r = await run(t.id, pageEnsureIncognito);
   onStatus(r === "none" ? "Incognito chat button not found - continuing in a normal chat" : "Incognito chat on");
@@ -96,9 +100,14 @@ async function sendViaDebugger(tabId, text) {
 }
 
 /** Ask Claude and return the reply text. Throws Error("MANUAL: ...") when automation can't work. */
-export async function askClaude(prompt, onStatus = () => {}) {
+export async function askClaude(prompt, onStatus = () => {}, own = false) {
   onStatus("Opening claude.ai (Incognito chat)...");
-  const tabId = await getTab(onStatus);
+  const tabId = await getTab(onStatus, own);
+  try { return await converse(tabId, prompt, onStatus); }
+  finally { if (own) try { await chrome.tabs.remove(tabId); } catch (e) { /* already closed */ } }
+}
+
+async function converse(tabId, prompt, onStatus) {
   onStatus("Sending request...");
   let ok = (await run(tabId, pagePaste, [prompt])) === "ok";
   if (ok) { await sleep(700); ok = (await run(tabId, pageSend)) === "ok"; }
@@ -155,7 +164,7 @@ function matchEnd(s, a) {
 }
 
 /** JSON object/array found in a chat reply (ignores fences and chatter; repairs common damage). */
-export function extractJSON(text) {
+export function extractJSON(text, accept = null) {
   const s = text.replace(/\u00a0/g, " ");
   let lastErr = null;
   for (let a = s.search(/[\[{]/); a >= 0 && a < s.length; ) {
@@ -165,7 +174,7 @@ export function extractJSON(text) {
     if (lb > a && lb !== end) cands.push(s.slice(a, lb + 1));
     for (const c of cands) {
       for (const f of [(x) => x, repair]) {
-        try { const v = JSON.parse(f(c)); if (v && typeof v === "object") return v; } catch (e) { lastErr = e; }
+        try { const v = JSON.parse(f(c)); if (v && typeof v === "object" && (!accept || accept(v))) return v; if (v && accept) lastErr = new Error("JSON found but it is not the expected object"); } catch (e) { lastErr = e; }
       }
     }
     const n = s.slice(a + 1).search(/[\[{]/);

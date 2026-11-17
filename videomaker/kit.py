@@ -17,7 +17,7 @@ def C(rgb, a=255):
 
 
 def hx(h, a=255):
-    h = h.lstrip('#'); return C((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)), a)
+    h = ''.join(h.split()).lstrip('#'); return C((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)), a)
 
 
 def P(color=None, stroke=0, aa=True, blend=None, blur=0, shader=None, alpha=None):
@@ -317,6 +317,8 @@ def poly(c, pts, fill, w=LW, v=INK, close=True):
 
 
 def label(c, s, x, y, size, color, font=None, align='left', stroke=0, stroke_col=INK, skew=-0.16, alpha=1.0, rot=0.0):
+    if isinstance(font, str):                     # scene code often passes the alignment word positionally
+        align, font = font, None
     f = skia.Font(font or KALAM, size); w = f.measureText(s)
     ox = -w / 2 if align == 'center' else -w if align == 'right' else 0
     c.save(); c.translate(x, y); c.rotate(rot); c.skew(skew, 0)
@@ -465,6 +467,9 @@ def draw_char3(c, x, y, s, spec, face=0.0, eyes='dot', mouth='smile', brow=0.0, 
         poly(c, [(30, BODY_TOP + 96), (52, BODY_TOP + 92), (48, BODY_TOP + 76), (40, BODY_TOP + 86), (33, BODY_TOP + 76)], spec['hanky'], lw * .55)
     c.restore()
     c.drawPath(body, ink(lw))
+    if spec.get('scarf'):
+        rect(c, -66, BODY_TOP - 6, 66, BODY_TOP + 34, spec['scarf'], lw * .9, r=18)
+        rect(c, 18, BODY_TOP + 20, 52, BODY_TOP + 110, spec['scarf'], lw * .9, r=10)
     # --- arms (ink lines drawn over the body) + small hands
     for side, a in ((-1, arms[0]), (1, arms[1])):
         e, h, show = _arm(a); m = 1 if side < 0 else -1
@@ -483,6 +488,19 @@ def draw_char3(c, x, y, s, spec, face=0.0, eyes='dot', mouth='smile', brow=0.0, 
             tf = skia.Path(); tf.moveTo(sx * 84, -44)
             for i, (px, py) in enumerate(((112, -34), (98, -18), (118, -4), (100, 10), (112, 26), (86, 34))): tf.lineTo(sx * px, py)
             tf.close(); shape(c, tf, spec.get('hair_col', '#8A8A92'), lw * .8)
+    if hair == 'long':  # hair falling behind the head and shoulders
+        lh = skia.Path(); lh.moveTo(-R - 6, -10); lh.cubicTo(-R - 30, 80, -R - 10, 150, -R + 30, 170)
+        lh.lineTo(R - 30, 170); lh.cubicTo(R + 10, 150, R + 30, 80, R + 6, -10); lh.close()
+        shape(c, lh, spec.get('hair_col', '#3A2A20'), lw)
+    hcol = spec.get('hair_col', (40, 30, 30))
+    if hair == 'curly':  # round cloud of curls behind the head
+        for (px, py, rr) in ((-84, -34, 36), (-52, -88, 40), (0, -104, 42), (52, -88, 40), (84, -34, 36), (-98, 14, 26), (98, 14, 26)):
+            circ(c, px, py, rr, hcol, lw * .8)
+    if hair == 'bun':
+        circ(c, 0, -R - 30, 36, hcol, lw * .9)
+    if hair == 'bob':  # chin-length bob behind the face
+        bp = skia.Path(); bp.addRRect(skia.RRect.MakeRectXY(skia.Rect(-R - 22, -R + 6, R + 22, 74), 56, 56))
+        shape(c, bp, hcol, lw)
     c.drawPath(head, fp(spec['skin']))
     c.save(); c.clipPath(head, doAntiAlias=True)
     lit = skia.Path(head); lit.offset(light * 7, -17)
@@ -491,6 +509,13 @@ def draw_char3(c, x, y, s, spec, face=0.0, eyes='dot', mouth='smile', brow=0.0, 
         rm = skia.Path(head); rm.offset(-light * 11, 4)
         c.drawPath(skia.Op(head, rm, skia.PathOp.kDifference_PathOp), fp(rim, 215))
     c.restore()
+    if hair in ('short', 'long', 'bun', 'bob', 'curly'):  # hair cap with a side-swept fringe
+        o = skia.Rect(-R - 4, -R - 5, R + 4, R + 3)
+        hp = skia.Path(); hp.moveTo(-R - 4, 6); hp.arcTo(o, 176, 188, False)
+        fs = face * 14
+        hp.cubicTo(R - 4, -26, 40 + fs, -36, -10 + fs, -52); hp.cubicTo(-48 + fs, -40, -R + 6, -24, -R - 4, 6); hp.close()
+        shape(c, hp, spec.get('hair_col', '#3A2A20'), lw)
+        c.drawLine(-30 + fs, -96, -14 + fs, -62, ink(lw * .6, (255, 255, 255, 60)))
     if hair == 'slick':
         o = skia.Rect(-R - 4, -R - 5, R + 4, R + 3)
         hp = skia.Path(); hp.moveTo(-R - 4, -4); hp.arcTo(o, 181, 178, False)
@@ -500,6 +525,10 @@ def draw_char3(c, x, y, s, spec, face=0.0, eyes='dot', mouth='smile', brow=0.0, 
         shn = skia.Path(); shn.addArc(skia.Rect(-R + 20, -R + 14, R - 20, R - 14), 208 if light < 0 else 282, 50)
         c.drawPath(shn, ink(lw * 1.3, (92, 96, 122)))
         c.drawLine(-30 + fs, -98, -18 + fs, -62, ink(lw * .6, (70, 72, 92)))
+    if hair == 'spiky':
+        sp_ = [(-R + 4, -34), (-92, -112), (-54, -84), (-34, -146), (-4, -98), (28, -150), (46, -98), (80, -124), (R - 4, -34)]
+        sp_.append((R - 10, -60)); sp_.append((-R + 10, -60))
+        poly(c, sp_, hcol, lw)
     c.drawPath(head, ink(lw))
     if hair == 'slick':  # redraw hair outline edge over the head line for a clean silhouette
         pass
@@ -512,8 +541,22 @@ def draw_char3(c, x, y, s, spec, face=0.0, eyes='dot', mouth='smile', brow=0.0, 
         hs = skia.Path(crown); hs.offset(light * 14, -6); c.drawPath(skia.Op(crown, hs, skia.PathOp.kDifference_PathOp), fp((0, 0, 0), 70))
         c.restore(); c.drawPath(crown, ink(lw))
         oval(c, -R - 40, -70, R + 40, -40, spec.get('hat_col', '#2E2E38'), lw)
+    hw = spec.get('headwear')
+    if hw in ('beanie', 'cap'):
+        wc = spec.get('hat_col', (240, 110, 90))
+        dome = skia.Path(); dome.moveTo(-R + 2, -42); dome.cubicTo(-R - 8, -R - 70, R + 8, -R - 70, R - 2, -42); dome.close()
+        shape(c, dome, wc, lw)
+        if hw == 'beanie':
+            rect(c, -R - 2, -66, R + 2, -34, spec.get('hat_band', (255, 236, 200)), lw * .9, r=14); circ(c, 0, -R - 54, 20, spec.get('hat_band', (255, 236, 200)), lw * .8)
+        else:
+            d_ = 1 if face >= 0 else -1
+            oval(c, d_ * 20, -58, d_ * 20 + d_ * 120, -34, wc, lw * .9)
     # --- face
     fx = face * 40
+    if spec.get('blush'):
+        for sx_ in (-1, 1): c.drawOval(skia.Rect(fx + sx_ * 58 - 20, 20, fx + sx_ * 58 + 20, 44), fp((255, 120, 130), 120))
+    if spec.get('freckles'):
+        for (qx, qy) in ((-52, 22), (-40, 30), (-30, 20), (30, 20), (40, 30), (52, 22)): c.drawCircle(fx + qx, qy, 3.2, fp((150, 80, 50), 190))
     eyy = -6
     for i, ex0 in enumerate((-30, 30)):
         ex = ex0 + fx
@@ -591,3 +634,130 @@ LUSTIG = dict(skin='#E6BE8E', skin_d='#C99F70', suit='#3B4660', suit_d='#2B3348'
               hair='slick', hair_col='#1C1B22', moustache=True, hanky='#F4EFE2')
 BUYER = dict(skin='#EBC79C', skin_d='#CFA677', suit='#7A5A3C', suit_d='#5E432B', shirt='#F4EFE2', tie='#2F6B4E',
              bowtie=True, hair='bald', hair_col='#8E8E96', glasses=True)
+
+
+# ---- extra original looks (names usable as cast "look"); every field may be overridden
+WORKER = dict(skin='#D9A577', skin_d='#B5805A', suit='#5C6B4A', suit_d='#445036', shirt='#E8E0C8', tie='#8A5A2B',
+              hair='short', hair_col='#2A1E18', moustache=True, hat_col='#6A5A3A', hat_band='#3A2E1E')
+FARMER = dict(skin='#E2B48C', skin_d='#BC8C66', suit='#8A6A3C', suit_d='#6A4E2A', shirt='#EDE3CC', tie='#6A3A2A',
+              hair='bald', hair_col='#B8B0A0', moustache=True, hat_col='#8A7448', hat_band='#4A3A22')
+LADY = dict(skin='#F0C8A4', skin_d='#CFA27E', suit='#8A3A4A', suit_d='#682A36', shirt='#F4EFE2', tie='#F4EFE2',
+            hair='long', hair_col='#4A2A1E')
+BANKER = dict(skin='#EDC9A4', skin_d='#CBA37C', suit='#2C2C34', suit_d='#1E1E26', shirt='#F4EFE2', tie='#C8A24A',
+              hair='slick', hair_col='#8E8E96', moustache=False, glasses=True, hat_col='#1E1E26', hat_band='#C8A24A')
+CLERK = dict(skin='#C98F63', skin_d='#A56E48', suit='#3A5A7A', suit_d='#2A4460', shirt='#F4EFE2', tie='#E0B040',
+             hair='short', hair_col='#1A1410', glasses=True)
+# ---- brand-new original cast (bright, rounded, no resemblance to the older example looks)
+POPPY = dict(skin=(240, 190, 150), skin_d=(210, 150, 116), suit=(232, 96, 84), suit_d=(186, 66, 62), shirt=(255, 244, 214), tie=(255, 206, 70),
+             hair='curly', hair_col=(60, 36, 40), blush=True)
+SAGE = dict(skin=(214, 160, 118), skin_d=(176, 124, 88), suit=(96, 160, 132), suit_d=(66, 120, 98), shirt=(250, 246, 230), tie=(250, 200, 90),
+            hair='bun', hair_col=(36, 26, 36), glasses=True, scarf=(255, 190, 80))
+COBALT = dict(skin=(150, 100, 72), skin_d=(116, 74, 52), suit=(64, 110, 214), suit_d=(44, 78, 160), shirt=(255, 255, 255), tie=(255, 120, 90),
+              hair='spiky', hair_col=(24, 24, 40))
+PLUM = dict(skin=(250, 214, 184), skin_d=(220, 176, 146), suit=(140, 84, 170), suit_d=(104, 58, 134), shirt=(255, 236, 214), tie=(120, 220, 190),
+            hair='bob', hair_col=(232, 170, 60), blush=True)
+SUNNY = dict(skin=(234, 178, 128), skin_d=(200, 140, 94), suit=(246, 190, 60), suit_d=(200, 146, 36), shirt=(60, 70, 110), tie=(60, 70, 110),
+             hair='short', hair_col=(80, 40, 24), headwear='cap', hat_col=(60, 120, 220), freckles=True)
+TEAL = dict(skin=(190, 134, 98), skin_d=(154, 102, 72), suit=(40, 150, 160), suit_d=(28, 112, 124), shirt=(255, 244, 220), tie=(255, 244, 220),
+            hair='short', hair_col=(30, 22, 20), headwear='beanie', hat_col=(240, 110, 90), hat_band=(255, 236, 200), scarf=(240, 110, 90))
+LOOKS = ['POPPY', 'SAGE', 'COBALT', 'PLUM', 'SUNNY', 'TEAL', 'WORKER', 'FARMER', 'CLERK', 'LADY', 'BANKER', 'BUYER', 'LUSTIG']
+
+
+# ---------------------------------------------------------------- scene-writing helpers (used by Claude-written scenes)
+def _mix(a, b, k):
+    return tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3))
+
+
+def sky_grad(c, top, bot, y1=760, x0=-900, x1=2820):
+    """Vertical gradient sky from y=-900 to y1."""
+    sh = linear(0, -200, 0, y1, [C(top), C(bot)])
+    c.drawRect(skia.Rect(x0, -900, x1, y1), sp(sh))
+
+
+def shadow(c, x0, y0, x1, y1, a=70):
+    c.drawOval(skia.Rect(x0, y0, x1, y1), fp((0, 0, 0), a, blur=10))
+
+
+def shade(c, x0, y0, x1, y1, a=45):
+    """Dark overlay for the shaded side of a prop."""
+    c.drawRect(skia.Rect(x0, y0, x1, y1), fp((10, 10, 40), a))
+
+
+def sign(c, s, x, y, size, fill, txt, dark, pad=26, post=0, skew=0.0):
+    """Hand-lettered sign: plaque sized to the text, centred on (x, y); text never overflows. post>0 adds a post of that length."""
+    w = text_w(s, size) + pad * 2; h = size + pad * 1.1
+    if post: rect(c, x - 9, y + h / 2 - 4, x + 9, y + h / 2 + post, _mix(dark, (255, 255, 255), .25), 5, 0, dark)
+    rect(c, x - w / 2, y - h / 2, x + w / 2, y + h / 2, fill, 6, 12, dark)
+    rect(c, x - w / 2 + 9, y - h / 2 + 9, x + w / 2 - 9, y + h / 2 - 9, fill, 3, 8, _mix(fill, dark, .5))
+    label(c, s, x, y + size * .33, size, txt, align='center', skew=skew)
+    return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+
+
+def window_grid(c, x0, y0, x1, y1, cols, rows, glass, dark, lit=(255, 224, 140), seed=1, gap=14):
+    """Grid of windows inside a box; about a third are lit."""
+    cw = (x1 - x0 - gap * (cols + 1)) / cols; rh = (y1 - y0 - gap * (rows + 1)) / rows
+    for r_ in range(rows):
+        for q in range(cols):
+            wx = x0 + gap + q * (cw + gap); wy = y0 + gap + r_ * (rh + gap)
+            on = ((q * 7 + r_ * 13 + seed * 5) % 3 == 0)
+            rect(c, wx, wy, wx + cw, wy + rh, lit if on else glass, 4, 4, dark)
+            line(c, wx + cw / 2, wy, wx + cw / 2, wy + rh, 3, dark)
+
+
+def building(c, x0, y0, x1, y1, fill, dark, glass, cols=4, rows=5, roof=None, seed=1, base=None):
+    """Building with a shaded right side, roof ledge, window grid and a shadow at its foot."""
+    base = y1 if base is None else base
+    shadow(c, x0 - 10, base - 14, x1 + 40, base + 20, 60)
+    rect(c, x0, y0, x1, y1, fill, 6, 0, dark)
+    shade(c, x0 + (x1 - x0) * .72, y0 + 3, x1 - 3, y1 - 3, 40)
+    rect(c, x0 - 12, y0 - 22, x1 + 12, y0 + 8, roof or _mix(fill, dark, .45), 6, 4, dark)
+    window_grid(c, x0 + 8, y0 + 30, x1 - 8, y1 - 40, cols, rows, glass, dark, seed=seed)
+    rect(c, x0 + (x1 - x0) / 2 - 26, y1 - 62, x0 + (x1 - x0) / 2 + 26, y1, _mix(dark, fill, .3), 5, 6, dark)
+
+
+def crate(c, x, y, s, fill, dark):
+    """Wooden crate, bottom-left corner at (x, y) going up; s = side length."""
+    shadow(c, x - 6, y - 10, x + s + 20, y + 14, 60)
+    rect(c, x, y - s, x + s, y, fill, 6, 4, dark)
+    line(c, x + 8, y - s + 8, x + s - 8, y - 8, 5, dark); line(c, x + s - 8, y - s + 8, x + 8, y - 8, 5, dark)
+
+
+def barrel(c, x, y, w, h, fill, dark):
+    shadow(c, x - w / 2 - 6, y - 10, x + w / 2 + 24, y + 14, 60)
+    oval(c, x - w / 2, y - h - 14, x + w / 2, y - h + 14, _mix(fill, (255, 255, 255), .2), 5, dark)
+    rect(c, x - w / 2, y - h, x + w / 2, y, fill, 6, 10, dark)
+    for k in (.25, .75): line(c, x - w / 2, y - h * k, x + w / 2, y - h * k, 6, dark)
+
+
+def lamp_post(c, x, y, h, dark, glow=(255, 224, 140)):
+    shadow(c, x - 30, y - 8, x + 50, y + 12, 55)
+    line(c, x, y, x, y - h, 14, dark); line(c, x, y, x, y - h, 6, _mix(dark, (255, 255, 255), .25))
+    c.drawCircle(x, y - h - 20, 54, fp(glow, 70, blur=22))
+    rect(c, x - 22, y - h - 46, x + 22, y - h + 4, glow, 5, 8, dark)
+
+
+def tree(c, x, y, h, leaf, dark, trunk=(110, 74, 44)):
+    shadow(c, x - h * .35, y - 10, x + h * .5, y + 16, 55)
+    rect(c, x - 14, y - h * .5, x + 14, y, trunk, 5, 4, dark)
+    for dx, dy, r_ in ((0, -h * .75, h * .3), (-h * .2, -h * .6, h * .22), (h * .2, -h * .62, h * .22)):
+        circ(c, x + dx, y + dy, r_, leaf, 5, dark)
+    circ(c, x + h * .08, y - h * .8, h * .1, _mix(leaf, (255, 255, 255), .25), 0, dark)
+
+
+def floor_boards(c, y0, y1, fill, dark, x0=-900, x1=2820, step=170):
+    """Ground/floor plate with perspective lines."""
+    c.drawRect(skia.Rect(x0, y0, x1, y1), fp(fill))
+    for i in range(1, 7): c.drawLine(x0, y0 + i * i * (y1 - y0) / 55, x1, y0 + i * i * (y1 - y0) / 55, ink(3, _mix(fill, dark, .35)))
+    line(c, x0, y0, x1, y0, 6, dark)
+
+mix = _mix
+
+
+def cloud(c, x, y, s=1.0, fill=(255, 255, 255), dark=None):
+    """Soft puffy cloud with a faint underside; fill is the cloud colour (default white)."""
+    dark = dark or _mix(fill, (60, 70, 110), .55)
+    p = skia.Path()
+    for dx, dy, r_ in ((-70, 8, 38), (-28, -14, 52), (26, -8, 46), (70, 10, 34)): p.addCircle(x + dx * s, y + dy * s, r_ * s)
+    p.addRect(skia.Rect(x - 70 * s, y + 8 * s, x + 70 * s, y + 44 * s))
+    c.drawPath(p, ink(max(6, 8 * s), dark)); c.drawPath(p, fp(fill))   # outer outline only
+    c.drawRect(skia.Rect(x - 62 * s, y + 30 * s, x + 62 * s, y + 42 * s), fp(dark, 50))

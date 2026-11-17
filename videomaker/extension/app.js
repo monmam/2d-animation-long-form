@@ -9,9 +9,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const words = (t) => (t.trim().match(/\S+/g) || []).length;
 
 let S = { step: 0, fmt: "short", mode: "suggest", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
-          facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [] };
-let T = { busy: false, msg: "", err: "", log: [], server: false, claude: "closed", sceneReview: null, job: null, checks: [false, false, false, false] };
-let gateResolve = null;
+          facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "" };
+let T = { busy: false, msg: "", err: "", log: [], server: false, claude: "closed", job: null, checks: [false, false, false, false] };
 
 const save = () => chrome.storage.local.set({ S });
 async function load() { const r = await chrome.storage.local.get("S"); if (r.S) S = { ...S, ...r.S }; }
@@ -47,9 +46,9 @@ function manual(prompt, err) {
     $("#mno").onclick = () => { m.hidden = true; rej(new Error("ยกเลิก")); };
   });
 }
-async function ask(prompt) {
+async function ask(prompt, own = false) {
   for (;;) {
-    try { return await askClaude(prompt, (s) => { T.msg = s; draw(); }); }
+    try { return await askClaude(prompt, (s) => { T.msg = s; draw(); }, own); }
     catch (e) {
       try { return await manual(prompt, e); }
       catch (e2) { if (e2.message !== "RETRY") throw e2; }
@@ -64,7 +63,6 @@ async function wrap(fn) {
   T.busy = false; T.msg = ""; save(); draw();
 }
 function go(n) { S.step = n; T.err = ""; save(); draw(); }
-const gate = () => new Promise((r) => { gateResolve = r; });
 
 // ---------- actions ----------
 async function suggest(more) {
@@ -79,7 +77,7 @@ async function makeScript() {
   if (!r.script) throw new Error("คำตอบไม่มีสคริปต์");
   S.title = r.title || topic; S.ytTitle = r.youtube_title || S.title; S.desc = r.description || "";
   S.script = r.script; S.facts = [...(r.facts_to_verify || []), ...(S.topic.fact_checks || [])];
-  S.factsOk = S.facts.map(() => false); go(2);
+  S.factsOk = S.facts.map(() => false); S.proj = null; S.posted = ""; go(2);
 }
 async function postJob(proj) {
   return api("/job", "POST", { id: S.jobId, fmt: S.fmt, project: proj });
@@ -92,49 +90,93 @@ async function pollRun(until) {
   }
 }
 async function runStep(step) {
-  const r = await api(`/job/${S.jobId}/run`, "POST", { step });
-  if (!r.ok) throw new Error(r.data.error || "เริ่มงานไม่ได้");
-  const s = await pollRun();
+  let s = (await api(`/job/${S.jobId}`)).data;
+  if (!(s && s.running && s.step === step)) {          // not already running (e.g. app was reopened mid-step)
+    const r = await api(`/job/${S.jobId}/run`, "POST", { step });
+    if (!r.ok) throw new Error(r.data.error || "เริ่มงานไม่ได้");
+  }
+  s = await pollRun();
   if (s.exit !== 0) throw new Error(`ขั้น ${step} ล้มเหลว:\n` + s.log.slice(-800));
   return s;
 }
+const hash = (t) => { let h = 0; for (const c of t) h = (h * 31 + c.charCodeAt(0)) | 0; return String(h); };
+// The server keeps ONE pending scene file, so post+approve must run one at a time (writing in Claude can overlap).
+let postLock = Promise.resolve();
+const locked = (fn) => { const r = postLock.then(fn, fn); postLock = r.catch(() => {}); return r; };
+async function makeScene(n) {
+  for (let k = 0; k < 3; k++) {
+    logl(`Claude เขียนโค้ดฉากใหม่: ${n.name}`);
+    let code; try { code = extractCode(await ask(P.scene(n.name, String(n.description || "")), true)); } catch (e) { continue; }
+    const done = await locked(async () => {
+    const sr = await api(`/job/${S.jobId}/scene`, "POST", { code });
+    if (!sr.ok) { const m = /line (\d+)/.exec(sr.data.error || ""); const ln = m ? code.split("\n")[+m[1] - 1] : "";
+      logl("โค้ดฉากไม่ผ่านการตรวจ (ลองใหม่): " + (sr.data.error || "") + (ln ? "  >> " + JSON.stringify(ln.slice(0, 80)) : "")); return false; }
+    const ap = await api(`/job/${S.jobId}/scene/approve`, "POST", {});
+    if (ap.ok) { S.scenesDone.push(n.name); save(); logl(`ฉาก ${n.name} พร้อมแล้ว`); return true; }
+    return false;
+    });
+    if (done) return true;
+  }
+  return false;
+}
+// Write up to 3 scenes at once, each in its own claude.ai tab.
+async function makeScenes(list, width = 3) {
+  const q = [...list];
+  await Promise.all(Array.from({ length: Math.min(width, q.length) }, async () => { for (let n; (n = q.shift()); ) await makeScene(n); }));
+}
+// Resumable: everything finished is remembered (S.proj, S.scenesDone, S.posted) and on disk (scenes.py, audio, stills).
 async function build() {
   S.jobId = S.jobId || "j" + Date.now().toString(36);
-  T.log = [];
-  let errors = null, proj = null, ok = false;
+  T.log = []; save();
+  const sig = hash(S.fmt + "|" + S.title + "|" + S.script);
+  let errors = null, ok = false;
+  if (S.proj && S.projSig === sig && S.posted === sig) { ok = true; logl("ทำต่อจากที่ค้างไว้ (ข้ามงานที่เสร็จแล้ว)"); }
   for (let round = 0; round < 3 && !ok; round++) {
-    logl(round ? `Claude แก้ไฟล์ตามข้อผิดพลาด (รอบ ${round})` : "Claude แบ่งสคริปต์เป็นช็อต");
-    proj = extractJSON(await ask(P.project(S.fmt, S.script, S.title, errors)));
-    const needs = Array.isArray(proj.needs_scenes) ? proj.needs_scenes : []; delete proj.needs_scenes;
-    let r = await postJob(proj);                       // creates job dir (may 422 if new sets are missing)
-    for (const n of needs) {
-      if (!/^\w{1,24}$/.test(n.name || "") || S.scenesDone.includes(n.name)) continue;
-      for (let k = 0; k < 2; k++) {
-        logl(`Claude เขียนโค้ดฉากใหม่: ${n.name}`);
-        let code; try { code = extractCode(await ask(P.scene(n.name, String(n.description || "")))); } catch (e) { continue; }
-        const sr = await api(`/job/${S.jobId}/scene`, "POST", { code });
-        if (!sr.ok) { { const m = /line (\d+)/.exec(sr.data.error || ""); const ln = m ? code.split("\n")[+m[1] - 1] : "";
-          logl("โค้ดฉากไม่ผ่านการตรวจ: " + (sr.data.error || "") + (ln ? "  >> " + JSON.stringify(ln.slice(0, 80)) : "")); } continue; }
-        T.sceneReview = { name: n.name, code }; draw();
-        const approved = await gate(); T.sceneReview = null;
-        if (approved) { await api(`/job/${S.jobId}/scene/approve`, "POST", {}); S.scenesDone.push(n.name); break; }
+    let proj = null, needs;
+    if (S.proj && S.projSig === sig && !errors) { proj = S.proj; needs = S.needs || []; logl("ใช้การแบ่งช็อตที่ทำไว้แล้ว"); }
+    else {
+      logl(round ? `Claude แก้ไฟล์ตามข้อผิดพลาด (รอบ ${round})` : "Claude แบ่งสคริปต์เป็นช็อต");
+      const hasShots = (v) => Array.isArray(v.shots) && v.shots.length > 0;
+      let reply = "";
+      for (let k = 0; k < 2 && !proj; k++) {   // the reply must be the WHOLE project; retry once if not
+        reply = await ask(P.project(S.fmt, S.script, S.title, errors));
+        try { proj = extractJSON(reply, hasShots); } catch (e) { logl("คำตอบของ Claude ไม่ใช่ไฟล์โปรเจกต์เต็ม (ขอใหม่): " + String(e.message).slice(0, 120)); }
       }
+      if (!proj) throw new Error("Claude ไม่ส่งไฟล์โปรเจกต์ที่มี shots กลับมา ลองกด เริ่ม/ทำต่อ อีกครั้ง");
+      needs = Array.isArray(proj.needs_scenes) ? proj.needs_scenes : []; delete proj.needs_scenes;
+      S.proj = proj; S.needs = needs; S.projSig = sig; S.posted = ""; save();
     }
-    if (needs.length) r = await postJob(proj);
-    if (r.ok) { ok = true; T.job = { warnings: r.data.warnings, stats: r.data.stats }; }
-    else errors = r.data.errors || [r.data.error || "unknown"];
+    let r = await postJob(proj);                       // creates job dir (may 422 if new sets are missing)
+    for (let pass = 0; pass < 4; pass++) {
+      // sets the shots use but needs_scenes did not list (or named differently): add them, so we never have to start over
+      const miss = [...new Set((r.data.errors || []).map((e) => /scene set '(\w+)' does not exist/.exec(e)).filter(Boolean).map((m) => m[1]))];
+      for (const nm of miss) if (!needs.some((n) => n.name === nm)) {
+        const sh = JSON.stringify((proj.shots || []).find((x) => x && x.set === nm) || {}).slice(0, 500);
+        needs.push({ name: nm, description: `${nm.replace(/_/g, " ")} - a background for the video "${S.title}". Shot using it: ${sh}` });
+      }
+      S.scenesDone = S.scenesDone.filter((x) => !miss.includes(x));      // the validator is the truth: if it says missing, redo it
+      const todo = needs.filter((n) => /^\w{1,24}$/.test(n.name || "") && !S.scenesDone.includes(n.name));
+      if (!todo.length) break;
+      await makeScenes(todo);
+      r = await postJob(proj);
+      if (r.ok) break;
+    }
+    if (r.ok) { ok = true; S.posted = sig; save(); T.job = { warnings: r.data.warnings, stats: r.data.stats }; }
+    else { errors = r.data.errors || [r.data.error || "unknown"]; S.proj = null; }
   }
   if (!ok) throw new Error("ไฟล์โปรเจกต์ไม่ผ่านการตรวจ:\n- " + (errors || []).join("\n- "));
-  logl("สร้างเสียงพากย์ (TTS)"); await runStep("tts");
-  logl("วาดภาพตัวอย่างทุกช็อต"); await runStep("stills");
+  let has = ((await api(`/job/${S.jobId}`)).data || {}).has || {};
+  if (!has.tts) { logl("สร้างเสียงพากย์ (TTS)"); await runStep("tts"); } else logl("เสียงพากย์เสร็จแล้ว ข้าม");
+  if (!has.stills) { logl("วาดภาพตัวอย่างทุกช็อต"); await runStep("stills"); } else logl("ภาพตัวอย่างเสร็จแล้ว ข้าม");
   go(4);
 }
 async function render() {
-  logl("เรนเดอร์วิดีโอ"); await runStep("render");
-  logl("ผสมเสียง"); await runStep("audio");
+  const has = ((await api(`/job/${S.jobId}`)).data || {}).has || {};
+  if (!has.render) { logl("เรนเดอร์วิดีโอ"); await runStep("render"); } else logl("เรนเดอร์เสร็จแล้ว ข้าม");
+  if (!has.audio) { logl("ผสมเสียง"); await runStep("audio"); } else logl("ผสมเสียงเสร็จแล้ว ข้าม");
   T.checks = [false, false, false, false]; go(6);
 }
-function reset() { S = { ...S, step: 0, topics: [], topic: null, script: "", jobId: "", scenesDone: [], own: "" }; T.log = []; save(); draw(); }
+function reset() { S = { ...S, step: 0, topics: [], topic: null, script: "", jobId: "", scenesDone: [], own: "", proj: null, needs: [], projSig: "", posted: "" }; T.log = []; save(); draw(); }
 
 // ---------- views ----------
 const view = {
@@ -179,22 +221,17 @@ const view = {
   },
   3() {
     const j = T.job || {}, total = j.shots_total || 0, done = j.shots_done || 0;
-    let sc = "";
-    if (T.sceneReview) sc = `<div class="card"><h2>ด่าน: ตรวจโค้ดฉากใหม่ "${esc(T.sceneReview.name)}"</h2>
-      <p class="warnc">นี่คือโค้ด Python ที่ Claude เขียน จะรันบนเครื่องคุณ — อ่านให้แน่ใจว่ามีแค่คำสั่งวาดรูป</p>
-      <pre>${esc(T.sceneReview.code)}</pre>
-      <div class="actions"><button class="pri" id="sc-ok">โค้ดปลอดภัย อนุมัติ</button><button id="sc-no">ไม่เอา ขอเขียนใหม่</button></div></div>`;
     return `<div class="card"><h2>ขั้นที่ 4 · กำลังสร้างงาน</h2>
       <p>${T.busy ? '<span class="spin"></span>' : ""}${esc(T.msg || (T.busy ? "ทำงาน…" : "พร้อมเริ่ม"))}</p>
       ${total ? `<div class="meter"><i style="width:${(done / total) * 100}%"></i></div>` : ""}
-      <pre>${esc(T.log.join("\n"))}</pre>
-      <div class="actions">${T.busy ? "" : '<button class="pri" id="build">เริ่ม / ทำต่อ</button>'}<button id="back" ${T.busy ? "disabled" : ""}>← สคริปต์</button></div></div>${sc}`;
+      <pre id="logbox">${esc(T.log.join("\n"))}</pre>
+      <div class="actions"><button id="copylog">คัดลอก log</button>${T.busy ? "" : '<button class="pri" id="build">เริ่ม / ทำต่อ</button><button id="rebuild">สร้างใหม่ทั้งหมด (แบ่งช็อต+เขียนฉากใหม่)</button>'}<button id="back" ${T.busy ? "disabled" : ""}>← สคริปต์</button></div></div>`;
   },
   4() {
     return `<div class="card"><h2>ขั้นที่ 5 · ตรวจภาพตัวอย่าง (ด่านที่ 2)</h2>
       <p class="mut">ภาพแรกของทุกช็อต ตรวจตัวละคร ตัวหนังสือ ฉากหลัง</p>
       <img src="${SERVER}/job/${S.jobId}/file/contact_sheet.png?t=${Date.now()}" alt="contact sheet">
-      <div class="actions"><button class="pri" id="to-render">ภาพโอเค → เรนเดอร์</button><button id="back">← แก้สคริปต์</button></div></div>`;
+      <div class="actions"><button class="pri" id="to-render">ภาพโอเค → เรนเดอร์</button><button id="rebuild">สร้างใหม่ทั้งหมด (แบ่งช็อต+เขียนฉากใหม่)</button><button id="back">← แก้สคริปต์</button></div></div>`;
   },
   5() {
     const j = T.job || {}, total = j.shots_total || 0, done = j.shots_done || 0;
@@ -222,11 +259,17 @@ const view = {
 
 function draw() {
   $("#stepper").innerHTML = STEPS.map((s, i) => `<li class="${i === S.step ? "on" : i < S.step ? "done" : ""}">${s}</li>`).join("");
-  const err = T.err ? `<div class="card"><p class="badc"><b>มีปัญหา</b></p><pre>${esc(T.err)}</pre></div>` : "";
+  const err = T.err ? `<div class="card"><p class="badc"><b>มีปัญหา</b></p><pre id="errbox">${esc(T.err)}</pre><div class="actions"><button id="copyerr">คัดลอกข้อความนี้</button></div></div>` : "";
   const busyNote = T.busy && S.step < 3 ? `<div class="card"><p><span class="spin"></span>${esc(T.msg || "รอ Claude…")}</p></div>` : "";
   const keep = document.activeElement && ["own", "title", "script", "yt", "desc"].includes(document.activeElement.id);
   if (keep) return;                      // don't wipe what the user is typing
+  const sel = window.getSelection && window.getSelection();
+  if (sel && !sel.isCollapsed && $("#main").contains(sel.anchorNode)) return;   // user is selecting text to copy
+  const old = $("#logbox");
+  const pos = old ? { top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 30 } : null;
   $("#main").innerHTML = view[S.step]() + busyNote + err;
+  const nb = $("#logbox");
+  if (nb) nb.scrollTop = !pos || pos.bottom ? nb.scrollHeight : pos.top;       // follow the end unless the user scrolled up
   bind();
 }
 
@@ -240,6 +283,13 @@ function bind() {
   const own = $("#own"); if (own) own.oninput = () => { S.own = own.value; save(); };
   const sc = $("#script"); if (sc) sc.oninput = () => { S.script = sc.value; save(); updateMeter(); };
   for (const [id, key] of [["title", "title"], ["yt", "ytTitle"], ["desc", "desc"]]) { const e = document.getElementById(id); if (e) e.oninput = () => { S[key] = e.value; save(); }; }
+  const copy = async (text, btn) => {
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+    if (btn) { const o = btn.textContent; btn.textContent = "คัดลอกแล้ว ✓"; setTimeout(() => (btn.textContent = o), 1500); }
+  };
+  const cl = document.getElementById("copylog"); if (cl) cl.onclick = () => copy(T.log.join("\n"), cl);
+  const ce = document.getElementById("copyerr"); if (ce) ce.onclick = () => copy(T.err, ce);
   on("recheck", async () => { await ping(); draw(); });
   on("start", () => wrap(async () => {
     if (S.mode === "own") {
@@ -252,8 +302,7 @@ function bind() {
   on("regen", () => wrap(makeScript));
   on("approve", () => { go(3); wrap(build); });
   on("build", () => wrap(build));
-  on("sc-ok", () => gateResolve && gateResolve(true));
-  on("sc-no", () => gateResolve && gateResolve(false));
+  on("rebuild", () => { S.proj = null; S.posted = ""; S.projSig = ""; S.scenesDone = []; save(); go(3); wrap(build); });
   on("to-render", () => { go(5); wrap(render); });
   on("render", () => wrap(render));
   on("back", () => go(Math.max(0, S.step === 3 || S.step === 4 || S.step === 6 ? 2 : S.step - 1)));
@@ -270,5 +319,6 @@ function updateMeter() {
 
 (async () => {
   await load(); await ping(); draw();
+  if (T.server && S.jobId && (S.step === 3 || S.step === 5)) wrap(S.step === 3 ? build : render);   // reopened mid-run: continue automatically
   setInterval(async () => { if (S.step === 0 && !T.busy && !document.activeElement?.id) { await ping(); draw(); } }, 5000);
 })();

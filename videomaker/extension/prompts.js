@@ -36,7 +36,7 @@ Reply with ONLY one JSON object, no code fence, no commentary. Inside the "scrip
 
 export function project(fmt, scriptText, title, errors = null) {
   return `Convert this narration into a JSON project for an animation tool.
-${errors ? "Your previous JSON failed validation. Fix ALL of these and return the full corrected JSON:\n- " + errors.join("\n- ") + "\n\n" : ""}Title: ${title}
+${errors ? "Your previous JSON failed validation. Fix ALL of these and return the COMPLETE corrected JSON object (title, narrator, voices, cast, ALL shots, needs_scenes), never a fragment:\n- " + errors.join("\n- ") + "\n\n" : ""}Title: ${title}
 Format: ${fmt} (${TARGET[fmt].range} spoken words in total; keep the script's wording).
 
 SCHEMA (all text English, ASCII punctuation only):
@@ -44,21 +44,26 @@ SCHEMA (all text English, ASCII punctuation only):
  "title": "...",
  "narrator": "narrator",
  "voices": {"narrator":"narrator", "<speaker>":"george|puck|fenrir|lewis|fable"},
- "cast": {"<speaker>": {"look":"LUSTIG" or "BUYER", "x": 400-1500, "face": -0.7..0.7, "hat": true|false}},
+ "cast": {"<speaker>": {"look":"POPPY|SAGE|COBALT|PLUM|SUNNY|TEAL|WORKER|FARMER|CLERK|LADY|BANKER|BUYER" (give every speaker a different look; optional "override":{"suit":[r,g,b],"hair_col":[r,g,b],"skin":[r,g,b],"tie":[r,g,b]} (colours as [r,g,b] numbers, never #hex) to tell similar people apart), "x": 400-1500, "face": -0.7..0.7, "hat": true|false}},
  "shots": [
-  {"kind":"scene","set":"office|sky|flat", "chars":["<speaker>",...], "tag":"place and year (optional)", "name":"lower-third name (optional)", "sub":"lower-third subtitle (optional)", "pop":"short punchy text (optional)", "stamp":"SOLD (optional)", "push":0.07,
+  {"kind":"scene","set":"office|sky|flat", "chars":["<speaker>",...], "tag":"place and year (optional)", "name":"lower-third name (optional)", "sub":"lower-third subtitle (optional)", "pop":"short punchy text (optional)", "stamp":"SOLD (optional)", "push":0.07, "cam":"establish|portrait|follow|snap|dolly|stamp|reveal|tension|closeup (optional)", "fx":["flash","shake"] (optional), "ending":"polaroid" (last scene shot only), "payoff":"4 to 8 word handwritten punchline (with ending)",
    "lines":[{"who":"narrator","text":"one sentence"}]},
+  {"kind":"map","route":["Paris","Vienna","Rome"], "lines":[{"who":"narrator","text":"one sentence"}]},
+  {"kind":"insert","prop":"newspaper|document|cash|tag","headline":"3 to 7 words printed on the prop","chars":[], "lines":[{"who":"narrator","text":"one sentence"}]},
   {"kind":"card","lines":[{"who":"narrator","text":"chapter title or punchline"}]}
  ],
  "needs_scenes": [{"name":"<new set name>","description":"what the background shows"}]   // only if you use a set other than office/sky/flat
 }
 RULES:
 - Shots of 1-3 lines, each line one sentence of at most 25 words. Keep the narration's wording; do not drop or add sentences.
-- Open with a scene shot (use a tag). Every "[CHAPTER: Title]" marker in the narration becomes a black "card" shot with that title (marker text is not spoken twice; the card line is the title). Also end with a card for the last teaser line.
+- Open with a scene shot (use a tag). Every "[CHAPTER: Title]" marker in the narration becomes a "card" shot (black card with white text) with that title (marker text is not spoken twice; the card line is the title). Also end with a card for the last teaser line.
 - Each NAME: dialogue skit becomes consecutive scene shots with exactly those two characters in "chars", alternating speakers; narrator shots go between skits.
-- Vary "set", "push" and "pop" so consecutive shots do not look identical.
-- Every speaker in "chars" must exist in "cast" and have a voice. Narrator-only shots may have "chars": [].
-- LOCATIONS (important): the built-in sets are NOT generic. "office" is a 1920s Paris hotel room with a calendar reading 1925 and the Eiffel Tower in the window. "sky" is the Eiffel Tower at night over Paris. "flat" is an empty dark-blue background. Use office or sky ONLY if this story really happens in Paris around 1925. For every other story, do NOT use them: invent a set name for each real location and era in the story (for example farm_1869, courtroom, harbor, bank_lobby, street_market), list each in "needs_scenes" with a one-sentence description that states the place, the year and what is visible (buildings, props, light, weather), and use those names in "set". Use 3 to 6 new sets per video and reuse them across shots. Do not put a calendar or landmark in a description unless it belongs to the story. Use "flat" only for abstract moments (money, numbers).
+- CAMERA (you are the director; choose per shot from what the sentence DOES, never the same "cam" three shots in a row): "establish" = first shot of the video or a new place (starts zoomed in, pulls out); "portrait" = one character thinking, confessing or lying (slow push in on the face); "follow" = a two-person dialogue (camera glides to whoever speaks); "snap" = a sudden fact or number (quick punch-in); "reveal" = a surprise, start tight on a detail and pull back; "tension" = danger, a risk building, a deadline (slow push in); "stamp" = a verdict or stamp word (zoom, shake, flash); "closeup" = a big face-and-emotion beat (shock, a lie, a confession): the set blurs and the speaker fills the frame; "dolly" = calm narration. Use closeup about once in 6 shots, only with a character, never twice in a row. "fx": ["flash"] on the twist or a big reveal, ["shake"] on an impact, crash or slam; use fx on at most 1 shot in 5. Leave "cam" out if unsure.
+- MAPS: when the story travels (a journey, a trade route, money moving between places) use a "map" kind shot with "route" = 2 to 4 real place names (ASCII, at most 18 chars each); a dotted route draws between them. Needs no set, no chars; at most 2 per video, never first, never two in a row.
+- INSERTS: about one shot in six (at least 2 in a long video) is a close-up "insert" kind shot of a prop the sentence is about: a newspaper headline, a document, cash, a price tag. Give it "prop" and a short "headline" (the key fact or number, ASCII, at most 7 words); a red marker circles it. Inserts need no set, no chars; never two in a row; never the first shot.
+- POLAROID ENDING: on the LAST scene shot before the final card set "ending":"polaroid" and "payoff" (a wry 4-8 word line). The camera flashes, freezes into a tilted polaroid, a red marker circles the first character in "chars" (put the main character first) and the payoff is handwritten under it. Use it once per video.
+- Vary "set", "push" and "pop" so consecutive shots do not look identical. Never use the same set in more than 2 shots in a row.
+- LOCATIONS (important): the built-in sets are NOT generic. "office" is a 1920s Paris hotel room with a calendar reading 1925 and the Eiffel Tower in the window. "sky" is the Eiffel Tower at night over Paris. Use office or sky ONLY if this story really happens in Paris around 1925. For every other story invent a set name for each real location and era (for example farm_1869, courtroom, harbor, bank_lobby, street_market), list each in "needs_scenes" with a one-sentence description that states the place, the year and what is visible, and use those names in "set". Use 6 to 10 different sets per video (4 to 6 for a short) and move to a different one every 1 or 2 shots; return to an earlier set only after at least 2 other sets. Do NOT use "flat". Put any word, stamp or number on top of a real location set.
 - Reply with ONLY the JSON object, no code fence, no commentary.
 
 NARRATION:
@@ -66,12 +71,37 @@ ${scriptText}`;
 }
 
 export function scene(name, description) {
-  return `Write one Python background-drawing function for a skia-python (skia-python 144) animation tool, 1920x1080, thick black ink-line style on paper-coloured or muted flat colours, mood to match the story.
+  return `Write one Python background-drawing function for a skia-python animation tool, 1920x1080. This must look like a polished hand-inked 2D cartoon background, not a diagram: a uniform near-black outline of about 6 px on EVERY shape, rich layered depth, many varied props, soft shadows, one clear light mood. Quality matters more than brevity; take the lines you need (80 to 160 lines is normal). ORIGINAL art only: do not imitate any existing film, game, brand or channel.
 Scene name: "${name}". It shows: ${description}. Draw exactly this place and era; do not reuse the Eiffel Tower, a 1925 calendar or the Paris hotel room unless the description says so.
 Signature: def draw_${name}(c, t, gt, sc, kit, skia, spec):  # c = skia Canvas, t = global seconds, gt = seconds since shot start
-Helpers you may use: sc.sky(c), sc.stars(c,t), sc.moon(c,x,y,r), sc.cloud(c,x,y,scale), sc.far_city(c,x,n), sc.paris_block(...), sc.office_bg(c,t,gt), kit.fp(color_or_rgb) returns a filled skia.Paint, kit.K, skia.Rect, skia.Path, c.drawRect/drawCircle/drawPath, c.save()/translate()/restore().
-Rules: only draw (no imports, no files, no network, no os/sys, no double-underscore names, no exec/eval/open). Keep it fast (under 60 draw calls). Characters are drawn by the tool on top.
-Chat pages destroy leading spaces, so DO NOT indent with spaces or tabs: start every line with @N and one space, where N is the indent level (0 for no indent), e.g. the line def f(c): is written "@0 def f(c):", its body "@1 x = 1", a nested body "@2 y = 2". Every non-empty code line begins with @N. Keep the code in plain ASCII. Finish with: SCENES = {"${name}": draw_${name}}
+Start with:  pal = spec["pal"]  and  v = spec.get("variant", 0).  pal has (r,g,b) tuples sky, wall, ground, accent, dark, light and a text mood. Use them for every big shape (derive shades with kit.mix(pal["wall"], pal["dark"], 0.3)); use v to move the main prop left or right, swap a prop or change the time of day, so a return visit looks different.
+LAYERS, in this order, all of them: 1) sky or back wall as a gradient (kit.sky_grad) 2) far background (skyline, hills, shelves, window view) in a lighter, less saturated tone 3) mid-ground buildings or furniture (kit.building, kit.tree, kit.lamp_post, kit.crate, kit.barrel, plus your own shapes) 4) the ground or floor (kit.floor_boards) with a darker band at the horizon 5) foreground props at both edges (a stack of crates, a plant, a lamp, a bench, a cart) 6) text signs last 7) lighting last. At least 12 distinct props, different sizes, overlapping so the picture has depth. Add small details: windows, doors, rails, rivets, planks, posters, steam, birds.
+SAFE AREA: characters are drawn later by the tool in the middle band x 380-1540, y 420-1040. Keep that band calm (floor, low furniture, background wall); put the busy props at the left and right edges (x below 400 and above 1520) and high up (y below 420).
+TEXT (very important, the most common mistake): every word must sit on a plaque. Use kit.sign(c, "TEXT", cx, cy, size, fill, text_colour, pal["dark"]) which sizes the plaque to the text and centres it at (cx, cy); it returns the box (x0,y0,x1,y1). Rules: at most 3 signs in the whole scene; text of 1 to 3 words, upper case, ASCII, size 44 to 80; the text colour must contrast strongly with the plaque (light text on dark plaque or the reverse); never place two signs closer than 140 px; never put a sign inside the safe area; never draw anything over a sign after it. Never call kit.label directly except inside a sign. Never rotate or skew text (skew stays 0).
+DRAWING HELPERS (all take the canvas first; colours are (r,g,b) tuples of ints 0-255; NEVER write a colour as a hex string and never use the hash character anywhere in the code, comments included, the chat page corrupts it; w = outline width, default 6; v = outline colour, pass pal["dark"]):
+kit.rect(c,x0,y0,x1,y1,fill,w=6,r=0,v=OUT)  r>0 rounds the corners;  kit.circ(c,x,y,r,fill,w=6,v=OUT);  kit.oval(c,x0,y0,x1,y1,fill,w=6,v=OUT);  kit.poly(c,[(x,y),...],fill,w=6,v=OUT);  kit.line(c,x0,y0,x1,y1,w=6,v=OUT);  kit.shape(c,skia_path,fill,w=6,v=OUT)
+kit.sky_grad(c,top,bottom,y1=760)  gradient from the top of the frame down to y1;  kit.floor_boards(c,y0,y1,fill,dark)  floor or ground plate;  kit.mix(a,b,k)  blend two colours;  kit.shadow(c,x0,y0,x1,y1,a=70)  soft ground shadow (draw under each standing prop);  kit.shade(c,x0,y0,x1,y1,a=45)  dark overlay for the shaded side of a prop
+kit.building(c,x0,y0,x1,y1,fill,dark,glass,cols=4,rows=5,seed=1)  building with roof ledge, window grid, door and shadow;  kit.window_grid(c,x0,y0,x1,y1,cols,rows,glass,dark,seed=1);  kit.crate(c,x,y,s,fill,dark)  y is the bottom edge;  kit.barrel(c,x,y,w,h,fill,dark)  x is the centre, y the bottom;  kit.lamp_post(c,x,y,h,dark)  y is the bottom;  kit.tree(c,x,y,h,leaf,dark)  y is the bottom
+kit.cloud(c,x,y,scale,fill=(255,255,255))  a puffy cloud (white by default; tint it toward pal["light"] at sunset or dark grey for storms), use 2 or 3 at different scales and let one drift with gt (x + gt * 6). Use gt for one more small moving detail (swaying sign, steam, a bird).
+LIGHTING: if pal["mood"] == "night", finish with  kit.night(c, [("pool",x,y,r,alpha), ("oval",x,y,rx,ry,alpha)], ambient=(74,90,154))  with one light per lamp or lit window and glow circles at each lamp. In daytime add a warm light patch (a big translucent oval of pal["light"] on the floor) and do not darken the picture.
+EXAMPLE of the expected richness and structure (a different place, a harbour; match this level of detail, not the content):
+@0 def draw_example(c, t, gt, sc, kit, skia, spec):
+@1 pal = spec["pal"]; v = spec.get("variant", 0); D = pal["dark"]
+@1 kit.sky_grad(c, pal["sky"], kit.mix(pal["sky"], pal["light"], 0.6), 640)
+@1 kit.cloud(c, 300 + gt * 6, 170, 1.4); kit.cloud(c, 1400 + gt * 4, 120, 1.0)
+@1 for i in range(6):
+@2 h = 150 + (i * 53 + v * 40) % 130
+@2 kit.rect(c, i * 330 - 40, 640 - h, i * 330 + 230, 640, kit.mix(pal["wall"], pal["sky"], 0.5), 5, 0, D)
+@1 kit.floor_boards(c, 640, 1100, pal["ground"], D)
+@1 kit.building(c, 40, 200, 380, 650, pal["wall"], D, pal["sky"], 3, 4, seed=v)
+@1 kit.crate(c, 1560, 1000, 150, pal["accent"], D); kit.crate(c, 1700, 1000, 120, pal["wall"], D); kit.barrel(c, 1840, 1010, 90, 130, pal["accent"], D)
+@1 kit.lamp_post(c, 1500, 700, 330, D)
+@1 kit.sign(c, "HARBOR", 215, 120, 62, pal["light"], D, D, post=0)
+@1 if pal["mood"] == "night":
+@2 kit.night(c, [("pool", 1500, 380, 320, 0.8)], ambient=(74, 90, 154))
+@0 SCENES = {"example": draw_example}
+Rules: only draw (no imports, no files, no network, no os/sys, no double-underscore names, no exec/eval/open). Do not define helper functions other than the one scene function.
+Chat pages destroy leading spaces, so DO NOT indent with spaces or tabs: start every line with @N and one space, where N is the indent level (0 for no indent), exactly like the example. Every non-empty code line begins with @N. Keep the code in plain ASCII. Finish with: SCENES = {"${name}": draw_${name}}
 Reply with ONLY the code between two marker lines, exactly like:
 #BEGIN
 <code>

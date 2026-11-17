@@ -70,14 +70,39 @@ def status(i):
                     "render": os.path.exists(os.path.join(d, "video.mp4")),
                     "audio": os.path.exists(os.path.join(d, "final.mp4"))},
             "scene_pending": os.path.exists(os.path.join(d, "scenes.pending.py")),
-            "scene_approved": os.path.exists(os.path.join(d, "scenes.py"))}
+            "scene_approved": bool(approved_sets(i))}
+
+
+def clean_code(code):
+    """Server-side repair of text damaged by a chat page: invisible/private-use chars, #BEGIN/#END lines, smart quotes."""
+    code = code.replace("\u00a0", " ").replace("\r", "")
+    code = re.sub(r"[\u200b-\u200f\u2028\u2029\ufeff\ue000-\uf8ff\ufffd]", "", code)
+    code = re.sub(r"^[ \t]*#\s*(BEGIN|END)[ \t]*$", "", code, flags=re.M)
+    code = code.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+    return code.strip("\n") + "\n"
+
+
+def scene_names(code):
+    """Names in SCENES = {...}, read from the syntax tree (never executed)."""
+    try: tree = ast.parse(code)
+    except SyntaxError: return ()
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SCENES" for t in n.targets) and isinstance(n.value, ast.Dict):
+            out += [k.value for k in n.value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+    return tuple(out)
 
 
 def approved_sets(i):
-    p = os.path.join(jdir(i), "scenes.py")
-    if not os.path.exists(p): return ()
-    # names only, read statically (never executed here)
-    return tuple(re.findall(r"""["'](\w+)["']\s*:""", open(p, encoding="utf-8").read().split("SCENES", 1)[-1]))
+    d = os.path.join(jdir(i), "scenes")
+    paths = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".py")] if os.path.isdir(d) else []
+    old = os.path.join(jdir(i), "scenes.py")           # legacy merged file
+    if os.path.exists(old): paths.insert(0, old)
+    names = []
+    for p in paths:
+        try: names += scene_names(open(p, encoding="utf-8").read())
+        except OSError: pass
+    return tuple(names)
 
 
 class H(BaseHTTPRequestHandler):
@@ -188,10 +213,11 @@ class H(BaseHTTPRequestHandler):
                     RUN[i] = {"step": step, "proc": proc, "t0": time.time()}
                 return self.send(200, {"started": step})
             if p[2] == "scene" and len(p) == 3:
-                code = str(data.get("code", ""))
+                code = clean_code(str(data.get("code", "")))
                 if "SCENES" not in code: return self.send(422, {"error": "code must define SCENES = {...}"})
                 try: tree = ast.parse(code)   # syntax only, never executed here
                 except SyntaxError as e: return self.send(422, {"error": f"not valid Python (line {e.lineno}): {e.msg}"})
+                if not scene_names(code): return self.send(422, {"error": "SCENES must be a dict literal {\"name\": function}"})
                 bad = bad_code(tree)
                 if bad: return self.send(422, {"error": f"scene code may only draw; forbidden: {bad}"})
                 with open(os.path.join(jdir(i), "scenes.pending.py"), "w", encoding="utf-8") as f: f.write(code)
@@ -199,14 +225,11 @@ class H(BaseHTTPRequestHandler):
             if p[2:] == ["scene", "approve"]:
                 src = os.path.join(jdir(i), "scenes.pending.py")
                 if not os.path.exists(src): return self.send(404, {"error": "nothing pending"})
-                dst = os.path.join(jdir(i), "scenes.py")
-                new_code = open(src, encoding="utf-8").read()
-                if os.path.exists(dst):   # keep earlier approved scenes: merge dictionaries
-                    k = len(re.findall(r"SCENES_\d+ =", open(dst, encoding="utf-8").read())) + 1
-                    new_code = re.sub(r"\bSCENES\s*=", f"SCENES_{k} =", new_code, count=1)
-                    new_code = open(dst, encoding="utf-8").read() + "\n" + new_code + f"\nSCENES.update(SCENES_{k})\n"
-                with open(dst, "w", encoding="utf-8") as f: f.write(new_code)
-                os.remove(src); return self.send(200, {"approved": True})
+                code = open(src, encoding="utf-8").read(); names = scene_names(code)
+                if not names: return self.send(422, {"error": "no scene names found"})
+                os.makedirs(os.path.join(jdir(i), "scenes"), exist_ok=True)   # one file per scene: a bad one can't break the others
+                with open(os.path.join(jdir(i), "scenes", names[0] + ".py"), "w", encoding="utf-8") as f: f.write(code)
+                os.remove(src); return self.send(200, {"approved": True, "names": names})
         self.send(404, {"error": "not found"})
 
 

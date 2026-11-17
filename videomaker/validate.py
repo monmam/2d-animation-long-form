@@ -4,7 +4,7 @@ fmt: "short" (~2 min) | "long" (8-10 min) | None (skip length check)
 """
 import re
 
-KINDS = {"card", "scene"}
+KINDS = {"card", "scene", "insert", "map"}
 BUILTIN_SETS = {"office", "sky", "flat"}
 VOICE_NAMES = {"narrator", "george", "puck", "fenrir", "lewis", "fable", "michael"}
 WPM = 150
@@ -32,11 +32,11 @@ def validate(proj, fmt=None, extra_sets=()):
     for i, sh in enumerate(shots):
         tag = f"shot {i}"
         if not isinstance(sh, dict) or sh.get("kind") not in KINDS:
-            err.append(f"{tag}: kind must be 'card' or 'scene'"); continue
+            err.append(f"{tag}: kind must be 'card', 'scene', 'insert' or 'map'"); continue
         lines = sh.get("lines", [])
         if not isinstance(lines, list):
             err.append(f"{tag}: lines must be a list"); continue
-        if sh["kind"] == "scene":
+        if sh["kind"] in ("scene", "insert", "map"):
             st = sh.get("set", "office")
             if st not in sets: unknown_sets.add(st)
             for w in sh.get("chars", []):
