@@ -20,7 +20,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from config import W, H, FPS, SR, KOKORO, FFMPEG, WORKERS, VOICES, say  # noqa: E402
+from config import W, H, FPS, SR, KOKORO, FFMPEG, speaker_id, render_workers, say  # noqa: E402
 
 GAP, LEAD, TAIL, CARD_SILENT = 0.26, 0.30, 0.45, 1.5
 
@@ -119,8 +119,8 @@ def cmd_tts(name):
         say("!! voice model unavailable (%s). Falling back to SILENT timing. Run `python make.py check`." % str(e)[:80])
     import soundfile as sf
     for key, ln in lines_of(proj):
-        who = ln["who"]; vname = proj.get("voices", {}).get(who, who)
-        sid = VOICES.get(vname, vname if isinstance(vname, int) else VOICES["narrator"])
+        who = ln["who"]
+        sid = speaker_id(proj, who)
         speed = ln.get("speed", 1.0)
         if tts:
             a = tts.generate(ln["text"], sid=sid, speed=speed); s = np.array(a.samples, dtype=np.float32); sr = a.sample_rate
@@ -211,8 +211,8 @@ GESTS = [("gesture", "down"), ("present", "hip"), ("chin", "down"), ("push", "ho
 
 
 def annotate(name, proj):
-    """Give every shot a palette (per set), a variant number (nth visit to that set), a camera and a gesture, so repeated sets never look alike."""
-    order, seen, k = [], {}, 0
+    """Keep staging stable within a location and vary the camera by shot."""
+    order, k = [], 0
     for i, x in enumerate(proj["shots"]):
         if x.get("kind") == "card":
             pn = PAL_ORDER[(k * 2) % 5]; k += 1; x["variant"] = 0
@@ -220,7 +220,7 @@ def annotate(name, proj):
             st = x.get("set", "office")
             if st not in order: order.append(st)
             pn = PAL_ORDER[(order.index(st) * 5 + 1) % len(PAL_ORDER)]
-            x["variant"] = seen.get(st, 0); seen[st] = x["variant"] + 1
+            x["variant"] = 0
         x["palname"] = pn; x["pal"] = dict(PALS[pn])
         x["_cam"] = CAMS[(i * 5 + x["variant"] * 2) % len(CAMS)]
     n = 0; first = True; prev_card = False
@@ -318,33 +318,11 @@ def grade_cf(pal, strength=.85):
     return skia.ColorFilters.Lerp(strength, ident, tri)
 
 
-def paper(c, pal, t, seed):
-    """Paper-cut backdrop in the palette: chapter cards and sets that have no scene code."""
+def paper(c, pal):
+    """Plain wall and floor for the legacy flat set."""
     c.drawRect(skia.Rect(-900, -900, W + 900, H + 900), kit.fp(pal["wall"]))
     c.drawRect(skia.Rect(-900, 760, W + 900, H + 900), kit.fp(pal["ground"]))
     c.drawLine(-900, 760, W + 900, 760, kit.ink(6, pal["dark"]))
-    r = (seed * 37) % 5
-    c.drawCircle(300 + r * 260, 330, 190, kit.fp(pal["accent"], 70)); c.drawCircle(1500 - r * 120, 250, 120, kit.fp(pal["sky"], 160))
-    for k in range(6):
-        x = (k * 380 + 140 + 30 * math.sin(t * .6 + k)) % (W + 200) - 100; yy = 790 + (k % 2) * 80
-        c.drawRect(skia.Rect(x, yy, x + 150, yy + 20), kit.fp(pal["dark"], 60))
-
-
-def doodles(c, pal, t, seed, variant):
-    """Drifting paper confetti (rings, stars, discs) in the palette, different in every shot."""
-    import random
-    rg = random.Random(seed * 7919 + variant * 31)
-    for k in range(9):
-        x = (rg.uniform(0, W) + t * rg.uniform(-14, 14)) % W; y = rg.uniform(60, 640) + 12 * math.sin(t * 1.2 + k)
-        r = rg.uniform(14, 30); col = pal["accent"] if k % 2 == 0 else pal["light"]
-        if k % 3 == 0: kit.circ(c, x, y, r, col, 4, pal["dark"])
-        elif k % 3 == 1:
-            pts = []
-            for q in range(10):
-                rr = r * (1.5 if q % 2 == 0 else .62); a = q * math.pi / 5 + t * .3 * (1 if k % 2 else -1)
-                pts.append((x + rr * math.cos(a), y + rr * math.sin(a)))
-            kit.poly(c, pts, col, 4, pal["dark"])
-        else: c.drawCircle(x, y, r, kit.ink(5, col))
 
 
 def _wrap(text, size, maxw, font):
@@ -478,9 +456,8 @@ def draw_shot(name, proj, sh, c, t):
         else:  # older scene code with a fixed navy palette: recolour it into this shot's palette
             lp = skia.Paint(); lp.setColorFilter(grade_cf(pal)); c.saveLayer(None, lp)
             fn(c, t, gt, sc, kit, skia, spec); c.restore()
-        doodles(c, pal, t, sh["i"], v)
     else:
-        paper(c, pal, t, sh["i"]); doodles(c, pal, t, sh["i"], v)
+        paper(c, pal)
     if closeup: c.restore()
     if kind == "insert":
         c.drawRect(skia.Rect(-900, -900, W + 900, H + 900), kit.fp((0, 0, 0), 150)); draw_prop(c, spec, gt, pal); return
@@ -512,14 +489,27 @@ def draw_shot(name, proj, sh, c, t):
     elif st == "sky": kit.night(c, [("pool", W / 2 + 200, 560, 900, .8)], "#6A78B8")
 
 
+def emphasis_time(sh, fallback):
+    spec = sh["spec"]
+    line = spec.get("emphasis_line", 1)
+    fraction = spec.get("emphasis_fraction", 0)
+    if type(line) is int and 1 <= line <= len(sh["cues"]) and type(fraction) in (int, float) and 0 <= fraction <= 1:
+        _, _, _, start, end = sh["cues"][line - 1]
+        return start - sh["s0"] + (end - start) * fraction
+    return fallback
+
+
 def draw_overlay(sh, c, t):
     """Tag, lower-third, stamp and pop text sit on the screen, never cropped by the camera."""
     spec = sh["spec"]; gt = t - sh["s0"]; pal = spec.get("pal") or PALS["sunrise"]; pop = kit.pop
     if spec.get("tag"): sc.tag(c, spec["tag"], sc.K(gt, .1, .4))
     if spec.get("name"): sc.lower_third(c, spec["name"], spec.get("sub", ""), sc.K(gt, .3, .4), 80, 760)
-    if spec.get("stamp"): sc.stamp(c, spec["stamp"], 960, 520, sc.K(gt, .6, .2))
-    if spec.get("pop"):
-        pu = pop(sc.K(gt, .3, .3)); c.save(); c.translate(W / 2, 240); c.rotate(math.radians(-4)); c.scale(pu, pu)
+    stamp_at = emphasis_time(sh, .6)
+    pop_at = emphasis_time(sh, .3)
+    if spec.get("stamp") and gt > stamp_at:
+        sc.stamp(c, spec["stamp"], 960, 520, sc.K(gt, stamp_at, .2))
+    if spec.get("pop") and gt > pop_at:
+        pu = pop(sc.K(gt, pop_at, .3)); c.save(); c.translate(W / 2, 240); c.rotate(math.radians(-4)); c.scale(pu, pu)
         kit.label(c, spec["pop"], 0, 0, 130, pal["accent"] if pal["mood"] == "day" else (184, 240, 74), kit.FONT_HAND, align="center", stroke=15); c.restore()
 
 
@@ -553,10 +543,13 @@ def render_one(args):
         frames = [n0 + int((n1 - n0) * .7)]
     else:
         p = subprocess.Popen([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-                              "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", f"{out}/shot_{i:02d}.tmp.mp4"], stdin=subprocess.PIPE)
+                              "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-threads", "2",
+                              "-pix_fmt", "yuv420p", f"{out}/shot_{i:02d}.tmp.mp4"], stdin=subprocess.PIPE)
     polar = sh["spec"].get("ending") == "polaroid" and not card
     flash_t = max(.6, (n1 - n0) / FPS - 2.6); frozen = None; head = (W / 2, 600)
     for f in frames:
+        if not stills and (f - n0) % FPS == 0:
+            say(f"ช็อต {i + 1} · วาดแล้ว {f - n0}/{n1 - n0} เฟรม")
         t = f / FPS; e = kit.ease((f - n0) / max(n1 - n0 - 1, 1)); wx = sig = 0
         if i > 0 and f - n0 < 4: wx = (4 - (f - n0)) ** 2 * 52; sig = (4 - (f - n0)) * 18
         if i < len(TL) - 1 and n1 - f <= 5 and not card: wx = -((6 - (n1 - f)) ** 2) * 34; sig = (6 - (n1 - f)) * 16
@@ -589,16 +582,21 @@ def render_one(args):
             p.stdin.write(surf.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType).tobytes())
     if not stills:
         p.stdin.close()
-        if p.wait() == 0: os.replace(f"{out}/shot_{i:02d}.tmp.mp4", f"{out}/shot_{i:02d}.mp4")
+        if p.wait() != 0:
+            raise RuntimeError(f"FFmpeg failed on shot {i + 1}")
+        os.replace(f"{out}/shot_{i:02d}.tmp.mp4", f"{out}/shot_{i:02d}.mp4")
+    say(f"ช็อต {i + 1} · {'ภาพนิ่ง' if stills else 'วิดีโอ'}เสร็จแล้ว")
     return i
 
 
 def cmd_stills(name):
     _imports(); proj = load(name); n = len(proj["shots"]); preflight(name, proj)
-    with Pool(min(WORKERS, n)) as pool: pool.map(render_one, [(name, i, True) for i in range(n)])
+    with Pool(render_workers(n)) as pool: pool.map(render_one, [(name, i, True) for i in range(n)])
     d = os.path.join(pdir(name), "shots")
     sheet = os.path.join(pdir(name), "contact_sheet.png")
-    subprocess.run([FFMPEG, "-v", "error", "-y", "-pattern_type", "glob", "-i", f"{d}/still_*.png", "-vf", f"scale=480:270,tile=4x{math.ceil(n / 4)}:padding=6:color=black", "-frames:v", "1", sheet])
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-start_number", "0", "-i", f"{d}/still_%02d.png",
+                    "-vf", f"scale=480:270,tile=4x{math.ceil(n / 4)}:nb_frames={n}:padding=6:color=black",
+                    "-frames:v", "1", sheet], check=True)
     say("contact sheet:", sheet)
 
 
@@ -619,18 +617,25 @@ def cmd_pilot(name):
     actual_end = TL[indices[-1]]["s1"]
     d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
     todo = [i for i in indices if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
-    if todo:
-        with Pool(min(WORKERS, len(todo))) as pool: pool.map(render_one, [(name, i, False) for i in todo])
+    render_pending_shots(name, TL, todo)
     join_shots(name, indices, "pilot.mp4")
     say("pilot:", os.path.join(pdir(name), "pilot.mp4"), "| %.1fs" % actual_end)
+
+
+def render_pending_shots(name, timeline_shots, indices):
+    if not indices:
+        return
+    # Start longer shots first so they do not hold up the end of the render.
+    ordered = sorted(indices, key=lambda i: timeline_shots[i]["s1"] - timeline_shots[i]["s0"], reverse=True)
+    with Pool(render_workers(len(ordered))) as pool:
+        pool.map(render_one, [(name, i, False) for i in ordered], chunksize=1)
 
 
 def cmd_render(name):
     _imports(); proj = load(name); n = len(proj["shots"]); preflight(name, proj)
     d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
     todo = [i for i in range(n) if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
-    if todo:
-        with Pool(min(WORKERS, len(todo))) as pool: pool.map(render_one, [(name, i, False) for i in todo])
+    render_pending_shots(name, timeline(name, proj), todo)
     join_shots(name, range(n), "video.mp4")
     say("video:", os.path.join(pdir(name), "video.mp4"))
 

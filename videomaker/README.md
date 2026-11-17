@@ -49,7 +49,7 @@ chmod +x vm.sh && ./vm.sh setup
 4. ทำตาม 7 ขั้น: เลือก Short/Long และผู้ช่วย → หัวข้อ → ตรวจสคริปต์ → สร้างงาน → ตรวจ contact sheet + pilot 20 วินาทีและส่ง feedback ได้ → เรนเดอร์เต็ม → ตรวจวิดีโอแล้ว**อัปโหลดเอง**
 
 หมายเหตุ
-- สิทธิ์ที่ขอ: storage, unlimitedStorage, tabs, scripting, debugger (+ host: claude.ai, chatgpt.com และ 127.0.0.1:8765)
+- สิทธิ์ที่ขอ: storage, unlimitedStorage, tabs, scripting, debugger (+ host: claude.ai, chatgpt.com และ 127.0.0.1:18765)
 - `debugger` ใช้เป็นแผนสำรองพิมพ์ในเว็บผู้ช่วยที่เลือก; ถ้าสั่งอัตโนมัติไม่ได้จะมีกล่องให้คัดลอก/วางเอง
 - โค้ดฉากที่ผู้ช่วยเขียนจะผ่านการตรวจ AST ของเซิร์ฟเวอร์ก่อนนำไปใช้
 - ไฟล์งานอยู่ที่ `~/videomaker_projects/<id>/` (final.mp4)

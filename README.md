@@ -27,15 +27,33 @@
 - Mac: ดับเบิลคลิก `videomaker/start-mac.command`
 - Windows: ดับเบิลคลิก `videomaker/start-windows.bat`
 - เปิด `chrome://extensions` → เปิด Developer mode → Load unpacked → เลือก `videomaker/extension`
-- เปิดหน้าต่าง Terminal ทิ้งไว้ตลอดที่ใช้งาน (เซิร์ฟเวอร์ที่ `127.0.0.1:8765`)
+- เปิดหน้าต่าง Terminal ทิ้งไว้ตลอดที่ใช้งาน (เซิร์ฟเวอร์ที่ `127.0.0.1:18765`)
 
 รายละเอียดเพิ่มเติมอยู่ที่ [`videomaker/README.md`](videomaker/README.md)
 
 ## สถานะปัจจุบัน — บันทึกส่งต่อให้ AI/คนที่มาทำต่อ
 
+### ย้ายเครื่องและทำงานต่อ
+
+- ส่วนขยายล่าสุดใน repo คือ **1.3.39** ใช้เซิร์ฟเวอร์ที่ **127.0.0.1:18765** บน Windows ให้เปิด `videomaker/start-windows.bat` เพื่อตรวจ dependencies และเตรียม Kokoro จากนั้นโหลด `videomaker/extension` แบบ unpacked ใน Chrome
+- งานล่าสุด **`jmwl2sgr5`** (เรื่องชิป) สร้างเสียง ภาพนิ่ง 27 ช็อต และ pilot แล้ว ขณะบันทึกกำลังเรนเดอร์ฉบับเต็ม เสร็จ 11 จาก 27 ช็อต
+- Git เก็บโค้ดโปรแกรม ส่วนงานจริงอยู่ใน `%USERPROFILE%\videomaker_projects\jmwl2sgr5` รอให้เรนเดอร์หยุดหรือเสร็จก่อนคัดลอกทั้งโฟลเดอร์ไปยังตำแหน่งเดียวกันบนเครื่องใหม่ เพื่อเก็บสคริปต์โปรเจกต์ ฉาก เสียง และช็อตที่ทำเสร็จแล้ว
+- หน้าจอ wizard เก็บความคืบหน้าใน Chrome ของเครื่องเดิม หากเครื่องใหม่ไม่เปิดงานเดิม ให้เปิดไฟล์ `pilot.mp4` หรือ `final.mp4` จากโฟลเดอร์งานโดยตรง ถ้าต้องเรนเดอร์ต่อ ใช้ PowerShell จากราก repo หลังติดตั้งผ่านไฟล์เริ่มต้นแล้ว
+
+```powershell
+$vm = "$env:USERPROFILE\videomaker_venv\Scripts\python.exe"
+$job = "$env:USERPROFILE\videomaker_projects\jmwl2sgr5"
+& $vm videomaker/make.py render $job
+if ($LASTEXITCODE -eq 0) { & $vm videomaker/make.py audio $job }
+```
+
+รุ่นนี้คุมความยาวสคริปต์ ปิดแท็บ AI ที่เปิดเองเมื่อรับคำตอบสำเร็จ รองรับเสียงหญิง ตรวจ CPU/RAM ก่อนเรนเดอร์ และแสดงความคืบหน้าเป็นรายช็อต ปรับให้บทสนทนาคงฉากเดิมได้ ข้อความเน้นขึ้นตามคิวเสียง และเอาดาวกับวงกลมตกแต่งอัตโนมัติออกแล้ว
+
+### บันทึกการพัฒนาก่อนหน้า
+
 **ภาพรวมโค้ด**
 - `videomaker/extension/` ส่วนขยาย Chrome MV3 (`app.js` UI/ลำดับงาน, `prompts.js` prompt ทั้งหมด, `assistant.js` สะพานไป ChatGPT/Claude ผ่านเว็บ)
-- `videomaker/server.py` เซิร์ฟเวอร์ 127.0.0.1:8765 เก็บงานที่ `~/videomaker_projects/<id>/`
+- `videomaker/server.py` เซิร์ฟเวอร์ 127.0.0.1:18765 เก็บงานที่ `~/videomaker_projects/<id>/`
 - `videomaker/make.py` เรนเดอร์ (skia 1920x1080 → ffmpeg), `kit.py` ชุดตัวช่วยวาด, `validate.py` ตรวจไฟล์โปรเจกต์
 - ต้องใช้ venv `~/videomaker_venv/bin/python` (python ระบบไม่มี numpy/skia)
 - ชนิดช็อต: `card`, `scene`, `insert` (ซูมวัตถุ), `map` (แผนที่ + เส้นทางประจุด)

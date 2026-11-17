@@ -13,7 +13,7 @@
 | เสียง | อังกฤษเท่านั้น (Kokoro en) |
 
 ## 2. สถาปัตยกรรม (2 ส่วน)
-1. **Local server** `vm.sh serve` (Python, 127.0.0.1:8765): ห่อคำสั่ง `make.py` (tts/stills/render/audio) เป็น HTTP + ส่งสถานะ/ไฟล์ให้ส่วนขยาย
+1. **Local server** `vm.sh serve` (Python, 127.0.0.1:18765): ห่อคำสั่ง `make.py` (tts/stills/render/audio) เป็น HTTP + ส่งสถานะ/ไฟล์ให้ส่วนขยาย
    - เหตุผล: ส่วนขยายรัน Python/ffmpeg เองไม่ได้ และ native messaging ไม่อยู่ในสิทธิ์ที่ขอ
 2. **ส่วนขยาย MV3** `extension/`: หน้าควบคุม (side panel/popup) + service worker คุม flow และเรียก "ผู้ช่วย" ในแท็บ
 
@@ -21,7 +21,7 @@
 ```json
 { "manifest_version": 3, "name": "Videomaker Auto", "version": "0.1.0",
   "permissions": ["storage","unlimitedStorage","tabs","scripting","debugger"],
-  "host_permissions": ["https://claude.ai/*","http://127.0.0.1:8765/*"],
+  "host_permissions": ["https://claude.ai/*","http://127.0.0.1:18765/*"],
   "background": {"service_worker": "sw.js"},
   "action": {"default_popup": "panel.html"} }
 ```

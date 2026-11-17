@@ -3,10 +3,11 @@ validate(proj, fmt) -> {"ok": bool, "errors": [...], "warnings": [...], "stats":
 fmt: "short" (~2 min) | "long" (8-10 min) | None (skip length check)
 """
 import re
+from config import VOICES
 
 KINDS = {"card", "scene", "insert", "map"}
 BUILTIN_SETS = {"office", "sky", "flat"}
-VOICE_NAMES = {"narrator", "george", "puck", "fenrir", "lewis", "fable", "michael"}
+VOICE_NAMES = set(VOICES)
 WPM = 150
 TARGETS = {"short": (200, 380), "long": (1050, 1650)}   # words: ~1.4-2.5 min / ~7-11 min
 MIN_CUSTOM_SCENE_SETS = {"short": 4, "long": 6}

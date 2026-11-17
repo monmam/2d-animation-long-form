@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local helper for the Videomaker Auto extension. Listens on 127.0.0.1:8765 only.
+"""Local helper for the Videomaker Auto extension. Listens on 127.0.0.1:18765 only.
 Only the extension (Origin chrome-extension://...) or plain local tools (no Origin) may call it;
 web pages are refused, because this server runs renders and approved scene code.
 
@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 from validate import validate  # noqa: E402
 
 ROOT = os.environ.get("VIDEOMAKER_PROJECTS", os.path.expanduser("~/videomaker_projects"))
-PORT = int(os.environ.get("VIDEOMAKER_PORT", "8765"))
+PORT = int(os.environ.get("VIDEOMAKER_PORT", "18765"))
 FILES = {"contact_sheet.png": "image/png", "pilot.mp4": "video/mp4", "final.mp4": "video/mp4", "video.mp4": "video/mp4"}
 STEPS = {"tts", "stills", "pilot", "render", "audio"}
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -61,7 +61,7 @@ def status(i):
     except Exception: pass
     meta = read_json(os.path.join(d, "meta.json"), {})
     shots_done = len([x for x in os.listdir(os.path.join(d, "shots"))
-                      if x.endswith(".mp4")]) if os.path.isdir(os.path.join(d, "shots")) else 0
+                      if re.fullmatch(r"shot_\d+\.mp4", x)]) if os.path.isdir(os.path.join(d, "shots")) else 0
     return {"id": i, "meta": meta, "running": running,
             "step": r["step"] if r else None, "exit": (r["proc"].poll() if r and not running else None),
             "log": log, "shots_total": meta.get("shots", 0), "shots_done": shots_done,
@@ -84,11 +84,11 @@ def clean_code(code):
 
 
 def scene_names(code):
-    """Names in SCENES = {...}, read from the syntax tree (never executed)."""
+    """Names in a module-level SCENES = {...} assignment, without executing code."""
     try: tree = ast.parse(code)
     except SyntaxError: return ()
     out = []
-    for n in ast.walk(tree):
+    for n in tree.body:
         if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SCENES" for t in n.targets) and isinstance(n.value, ast.Dict):
             out += [k.value for k in n.value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
     return tuple(out)
@@ -210,7 +210,8 @@ class H(BaseHTTPRequestHandler):
                     logf = open(os.path.join(jdir(i), "job.log"), "w", encoding="utf-8")
                     py = os.environ.get("VIDEOMAKER_PY", sys.executable)
                     proc = subprocess.Popen([py, os.path.join(HERE, "make.py"), step, jdir(i)], cwd=HERE,
-                                            stdout=logf, stderr=subprocess.STDOUT)
+                                            stdout=logf, stderr=subprocess.STDOUT,
+                                            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
                     RUN[i] = {"step": step, "proc": proc, "t0": time.time()}
                 return self.send(200, {"started": step})
             if p[2] == "scene" and len(p) == 3:
@@ -218,7 +219,7 @@ class H(BaseHTTPRequestHandler):
                 if "SCENES" not in code: return self.send(422, {"error": "code must define SCENES = {...}"})
                 try: tree = ast.parse(code)   # syntax only, never executed here
                 except SyntaxError as e: return self.send(422, {"error": f"not valid Python (line {e.lineno}): {e.msg}"})
-                if not scene_names(code): return self.send(422, {"error": "SCENES must be a dict literal {\"name\": function}"})
+                if not scene_names(code): return self.send(422, {"error": "SCENES must be a module-level dict literal {\"name\": function}; use @0 SCENES outside the function"})
                 bad = bad_code(tree)
                 if bad: return self.send(422, {"error": f"scene code may only draw; forbidden: {bad}"})
                 with open(os.path.join(jdir(i), "scenes.pending.py"), "w", encoding="utf-8") as f: f.write(code)

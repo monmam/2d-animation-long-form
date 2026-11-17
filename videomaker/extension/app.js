@@ -4,12 +4,13 @@ import { MAX_PARALLEL_TABS, parallelTaskCount } from "./parallelism.mjs";
 import { recoverInterruptedState } from "./recovery.mjs";
 import * as P from "./prompts.js";
 
-const SERVER = "http://127.0.0.1:8765";
+const SERVER = "http://127.0.0.1:18765";
 const STEPS = ["1 เลือกแบบ", "2 หัวข้อ", "3 ตรวจสคริปต์", "4 สร้างงาน", "5 ตรวจภาพ", "6 เรนเดอร์", "7 ตรวจ+อัปโหลด"];
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const words = (t) => (t.trim().match(/\S+/g) || []).length;
+const validLength = (n) => n >= P.TARGET[S.fmt].min && n <= P.TARGET[S.fmt].max;
 
 let S = { step: 0, fmt: "short", mode: "suggest", aiProvider: "claude", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
           facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false };
@@ -103,11 +104,32 @@ async function suggest(more) {
 }
 async function makeScript() {
   const topic = S.topic.title;
-  const r = extractJSON(await ask(P.script(S.fmt, topic)));
-  if (!r.script) throw new Error("คำตอบไม่มีสคริปต์");
+  const revise = S.step === 2 && S.script.trim() && !validLength(words(S.script));
+  const r = revise
+    ? { script: S.script }
+    : extractJSON(await ask(P.script(S.fmt, topic)));
+  if (typeof r.script !== "string" || !r.script.trim()) throw new Error("คำตอบไม่มีสคริปต์");
+  let draft = r.script;
+  for (let attempt = 0; attempt < 2 && !validLength(words(draft)); attempt++) {
+    const count = words(draft);
+    logl(`สคริปต์มี ${count} คำ · ขอให้ปรับความยาว (${attempt + 1}/2)`);
+    const result = extractJSON(await ask(P.resizeScript(S.fmt, draft, count)));
+    if (typeof result.script === "string" && result.script.trim()) draft = result.script;
+  }
+  if (revise && !validLength(words(draft))) {
+    throw new Error("ปรับความยาว 2 ครั้งแล้วยังไม่เข้าเกณฑ์ · แก้สคริปต์เดิมในกล่องหรือลองอีกครั้ง");
+  }
+  if (revise) {
+    S.script = draft;
+    S.factsOk = S.facts.map(() => false);
+    S.proj = null; S.posted = ""; S.forceSceneRefresh = false; S.visualFeedback = "";
+    go(2);
+    return;
+  }
   S.title = r.title || topic; S.ytTitle = r.youtube_title || S.title; S.desc = r.description || "";
-  S.script = r.script; S.facts = [...(r.facts_to_verify || []), ...(S.topic.fact_checks || [])];
+  S.script = validLength(words(draft)) ? draft : r.script; S.facts = [...(r.facts_to_verify || []), ...(S.topic.fact_checks || [])];
   S.factsOk = S.facts.map(() => false); S.proj = null; S.posted = ""; S.forceSceneRefresh = false; S.visualFeedback = ""; go(2);
+  if (!validLength(words(S.script))) throw new Error("ปรับความยาว 2 ครั้งแล้วยังไม่เข้าเกณฑ์ · แก้ในกล่องหรือลองปรับอีกครั้ง");
 }
 async function postJob(proj) {
   return api("/job", "POST", { id: S.jobId, fmt: S.fmt, project: proj });
@@ -274,28 +296,28 @@ const view = {
       <button id="more" ${T.busy ? "disabled" : ""}>ขอหัวข้ออื่น</button><button id="back">← กลับ</button></div></div>`;
   },
   2() {
-    const n = words(S.script), [lo, hi] = S.fmt === "short" ? [200, 380] : [1050, 1650];
-    const inr = n >= lo && n <= hi, all = S.factsOk.every(Boolean);
+    const n = words(S.script), { min: lo, max: hi } = P.TARGET[S.fmt];
+    const inr = validLength(n), all = S.factsOk.every(Boolean);
     return `<div class="card"><h2>ขั้นที่ 3 · ตรวจสคริปต์ (ด่านที่ 1)</h2>
       <p class="mut">อ่านให้ครบ แก้ได้ในกล่อง ข้อเท็จจริงทุกข้อต้องเช็กเองจากแหล่งที่เชื่อถือได้</p>
       <p><input type="text" id="title" value="${esc(S.title)}"></p>
       <textarea id="script">${esc(S.script)}</textarea>
       <div class="meter"><i style="width:${Math.min(100, (n / hi) * 100)}%"></i></div>
-      <p class="${inr ? "good" : "warnc"}">${n} คำ (ช่วงที่เหมาะ ${lo}-${hi}) · ≈ ${(n / 150).toFixed(1)} นาที</p></div>
+      <p id="word-count" class="${inr ? "good" : "warnc"}">${wordCountLabel(n, lo, hi)}</p></div>
     <div class="card"><h2>ข้อเท็จจริงที่ต้องตรวจเอง</h2>
       ${S.facts.length ? S.facts.map((f, i) => `<label class="chk"><input type="checkbox" data-fact="${i}" ${S.factsOk[i] ? "checked" : ""}> ${esc(f)}</label>`).join("") : '<p class="mut">ไม่มีรายการ — ยังควรตรวจเรื่องเล่าเองทั้งหมด</p>'}</div>
     <div class="card"><h2>ชื่อ+คำอธิบาย YouTube</h2>
       <p><input type="text" id="yt" value="${esc(S.ytTitle)}"></p><textarea id="desc" style="min-height:90px">${esc(S.desc)}</textarea></div>
     <div class="actions"><button class="pri" id="approve" ${all && inr && !T.busy ? "" : "disabled"}>อนุมัติสคริปต์ → สร้างวิดีโอ</button>
-      <button id="regen" ${T.busy ? "disabled" : ""}>ให้ ${providerDetails(S.aiProvider).label} เขียนใหม่</button><button id="back">← หัวข้อ</button></div>
-      ${all && inr ? "" : '<p class="mut">ปุ่มอนุมัติจะเปิดเมื่อจำนวนคำอยู่ในช่วง และติ๊กตรวจข้อเท็จจริงครบ</p>'}`;
+      <button id="regen" ${T.busy ? "disabled" : ""}>${regenLabel(inr)}</button><button id="back" ${T.busy ? "disabled" : ""}>← หัวข้อ</button></div>
+      <p id="approval-hint" class="mut" ${all && inr ? "hidden" : ""}>ปุ่มอนุมัติจะเปิดเมื่อจำนวนคำอยู่ในช่วง และติ๊กตรวจข้อเท็จจริงครบ</p>`;
   },
   3() {
     const j = T.job || {}, total = j.shots_total || 0, done = j.shots_done || 0;
     return `<div class="card"><h2>ขั้นที่ 4 · กำลังสร้างงาน</h2>
       <p>${T.busy ? '<span class="spin"></span>' : ""}${esc(T.msg || (T.busy ? "ทำงาน…" : "พร้อมเริ่ม"))}</p>
       ${total ? `<div class="meter"><i style="width:${(done / total) * 100}%"></i></div>` : ""}
-      <pre id="logbox">${esc(T.log.join("\n"))}</pre>
+      <pre id="logbox">${esc([...T.log, j.log].filter(Boolean).join("\n"))}</pre>
       <div class="actions"><button id="copylog">คัดลอก log</button>${T.busy ? "" : '<button class="pri" id="build">เริ่ม / ทำต่อ</button><button id="rebuild">สร้างใหม่ทั้งหมด (แบ่งช็อต+เขียนฉากใหม่)</button>'}<button id="back" ${T.busy ? "disabled" : ""}>← สคริปต์</button></div></div>`;
   },
   4() {
@@ -311,6 +333,7 @@ const view = {
     return `<div class="card"><h2>ขั้นที่ 6 · เรนเดอร์</h2>
       <p>${T.busy ? '<span class="spin"></span>' : ""}${esc(T.msg || "พร้อมเรนเดอร์")}</p>
       ${total ? `<div class="meter"><i style="width:${(done / total) * 100}%"></i></div><p class="mut">${done}/${total} ช็อต</p>` : ""}
+      ${j.log ? `<pre id="logbox">${esc(j.log)}</pre>` : ""}
       <div class="actions">${T.busy ? "" : '<button class="pri" id="render">เรนเดอร์ / ทำต่อ</button>'}</div></div>`;
   },
   6() {
@@ -388,9 +411,22 @@ function bind() {
   on("c-desc", () => navigator.clipboard.writeText(S.desc));
   on("studio", () => chrome.tabs.create({ url: "https://studio.youtube.com/" }));
 }
+function wordCountLabel(n, lo, hi) {
+  const difference = n > hi ? ` · เกิน ${n - hi} คำ` : n < lo ? ` · ขาด ${lo - n} คำ` : "";
+  return `${n} คำ (ช่วง ${lo}-${hi})${difference} · ≈ ${(n / 150).toFixed(1)} นาที`;
+}
+function regenLabel(inRange) {
+  return `ให้ ${providerDetails(S.aiProvider).label} ${inRange ? "เขียนใหม่" : "ปรับความยาว"}`;
+}
 function updateMeter() {
-  const n = words(S.script), hi = S.fmt === "short" ? 380 : 1650;
-  const m = document.querySelector(".meter>i"); if (m) m.style.width = Math.min(100, (n / hi) * 100) + "%";
+  const n = words(S.script), { min: lo, max: hi } = P.TARGET[S.fmt];
+  const inRange = validLength(n), canApprove = inRange && S.factsOk.every(Boolean);
+  $(".meter>i").style.width = Math.min(100, (n / hi) * 100) + "%";
+  $("#word-count").textContent = wordCountLabel(n, lo, hi);
+  $("#word-count").className = inRange ? "good" : "warnc";
+  $("#regen").textContent = regenLabel(inRange);
+  $("#approve").disabled = T.busy || !canApprove;
+  $("#approval-hint").hidden = canApprove;
 }
 
 (async () => {

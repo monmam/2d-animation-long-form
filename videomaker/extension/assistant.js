@@ -42,8 +42,12 @@ function pageFocus(provider) {
   if (!ed) return false; ed.focus(); return true;
 }
 function pageRead(provider, responseSelector) {
-  const RE = /stop|หยุด/i;
-  const stopBtn = [...document.querySelectorAll("button")].some((b) => RE.test(`${b.getAttribute("aria-label") || ""} ${b.getAttribute("data-testid") || ""}`));
+  const stopLabel = /^(stop generating|stop streaming|stop response|stop|หยุดสร้างคำตอบ|หยุดการสร้าง|หยุด)$/i;
+  const stopBtn = [...document.querySelectorAll("button")].some((b) =>
+    b.getClientRects().length && (
+      b.getAttribute("data-testid") === "stop-button" ||
+      stopLabel.test((b.getAttribute("aria-label") || "").trim())
+    ));
   const m = document.querySelectorAll(responseSelector);
   const last = m[m.length - 1];
   const flag = last && (last.getAttribute("data-is-streaming") === "true" || last.getAttribute("aria-busy") === "true");
@@ -111,20 +115,20 @@ async function run(tabId, func, args = []) {
   return r && r.result;
 }
 
-async function waitComplete(tabId, windowId, provider, onStatus) {
+async function waitComplete(tab, provider, onStatus) {
   for (let i = 0; i < 60; i++) {
-    const t = await chrome.tabs.get(tabId);
+    const t = await chrome.tabs.get(tab.id);
     if (t.status === "complete") break; await sleep(500);
   }
   // Not signed in: give the user up to 5 minutes to sign in in that tab.
   let warned = false;
   for (let i = 0; i < 600; i++) {
-    if (await run(tabId, pageHasEditor, [provider])) return;
+    if (await run(tab.id, pageHasEditor, [provider])) return;
     if (!warned && i > 6) {
       warned = true;
       onStatus(`Sign in to ${providerDetails(provider).label} in the opened tab, then wait...`);
-      try { await chrome.tabs.update(tabId, { active: true }); } catch (e) { /* ignore */ }
-      if (windowId != null) try { await chrome.windows.update(windowId, { focused: true }); } catch (e) { /* ignore */ }
+      try { await chrome.tabs.update(tab.id, { active: true }); } catch (e) { /* ignore */ }
+      if (tab.windowId != null) try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (e) { /* ignore */ }
     }
     await sleep(500);
   }
@@ -137,53 +141,55 @@ export async function providerStatus(provider) {
 }
 
 /** Open a fresh conversation in the selected signed-in web app. */
-async function getTab(provider, onStatus, own = false) {
+async function getTab(provider, disposable) {
   const details = providerDetails(provider);
-  const disposable = own || details.freshTab === true;
-  let t;
-  if (disposable) t = await chrome.tabs.create({ url: details.url, active: false });
-  else {
-    [t] = await chrome.tabs.query({ url: details.match });
-    if (!t) t = await chrome.tabs.create({ url: details.url, active: false });
-    else await chrome.tabs.update(t.id, { url: details.url });
-  }
-  try {
-    await sleep(800); await waitComplete(t.id, t.windowId, provider, onStatus);
-    if (details.temporary) {
-      let enabled = false, warned = false, clickedToggle = false, clickedMenuItem = false;
-      for (let i = 0; i < 240; i++) {
-        if (await run(t.id, pageTemporaryActive)) { enabled = true; break; }
-        if (!clickedToggle) {
-          const result = await run(t.id, pageClickTemporary, [false]);
-          clickedToggle = result === "clicked";
-          if (result === "active") { enabled = true; break; }
-        } else if (i > 3 && !clickedMenuItem) {
-          const result = await run(t.id, pageClickTemporary, [true]);
-          clickedMenuItem = result === "clicked";
-          if (result === "active") { enabled = true; break; }
-        }
-        if (!warned && i > 8) {
-          warned = true;
-          onStatus("เปิดโหมด Temporary Chat ในแท็บ ChatGPT ก่อนส่งคำขอ...");
-          try { await chrome.tabs.update(t.id, { active: true }); } catch (e) { /* ignore */ }
-          if (t.windowId != null) try { await chrome.windows.update(t.windowId, { focused: true }); } catch (e) { /* ignore */ }
-        }
-        await sleep(500);
-      }
-      if (!enabled) throw new Error("MANUAL: เปิดหรือยืนยันโหมด Temporary Chat ของ ChatGPT ไม่ได้");
-      onStatus("ChatGPT เปิด Temporary Chat แล้ว");
-      await sleep(300);
-      const personalization = await run(t.id, pageChooseTemporaryPersonalization);
-      if (personalization === "choice-required") throw new Error("MANUAL: ต้องเลือก Unpersonalized ในหน้าต่าง Temporary Chat ก่อนส่งคำสั่ง");
+  if (!disposable) {
+    const [tab] = await chrome.tabs.query({ url: details.match });
+    if (tab) {
+      await chrome.tabs.update(tab.id, { url: details.url });
+      return { ...tab, openedByVideomaker: false };
     }
   }
-  catch (e) { if (disposable) try { await chrome.tabs.remove(t.id); } catch (closeError) { /* already closed */ } throw e; }
+  const tab = await chrome.tabs.create({ url: details.url, active: false });
+  return { ...tab, openedByVideomaker: true };
+}
+
+async function prepareTab(t, provider, onStatus) {
+  const details = providerDetails(provider);
+  await sleep(800);
+  await waitComplete(t, provider, onStatus);
+  if (details.temporary) {
+    let enabled = false, warned = false, clickedToggle = false, clickedMenuItem = false;
+    for (let i = 0; i < 240; i++) {
+      if (await run(t.id, pageTemporaryActive)) { enabled = true; break; }
+      if (!clickedToggle) {
+        const result = await run(t.id, pageClickTemporary, [false]);
+        clickedToggle = result === "clicked";
+        if (result === "active") { enabled = true; break; }
+      } else if (i > 3 && !clickedMenuItem) {
+        const result = await run(t.id, pageClickTemporary, [true]);
+        clickedMenuItem = result === "clicked";
+        if (result === "active") { enabled = true; break; }
+      }
+      if (!warned && i > 8) {
+        warned = true;
+        onStatus("เปิดโหมด Temporary Chat ในแท็บ ChatGPT ก่อนส่งคำขอ...");
+        try { await chrome.tabs.update(t.id, { active: true }); } catch (e) { /* ignore */ }
+        if (t.windowId != null) try { await chrome.windows.update(t.windowId, { focused: true }); } catch (e) { /* ignore */ }
+      }
+      await sleep(500);
+    }
+    if (!enabled) throw new Error("MANUAL: เปิดหรือยืนยันโหมด Temporary Chat ของ ChatGPT ไม่ได้");
+    onStatus("ChatGPT เปิด Temporary Chat แล้ว");
+    await sleep(300);
+    const personalization = await run(t.id, pageChooseTemporaryPersonalization);
+    if (personalization === "choice-required") throw new Error("MANUAL: ต้องเลือก Unpersonalized ในหน้าต่าง Temporary Chat ก่อนส่งคำสั่ง");
+  }
   if (provider === "claude") {
     const r = await run(t.id, pageEnsureIncognito);
     onStatus(r === "none" ? "Incognito chat option not found; continuing in a normal chat" : "Incognito chat on");
   }
   await sleep(600);
-  return t.id;
 }
 
 async function sendViaDebugger(tabId, text) {
@@ -203,21 +209,39 @@ export async function askAssistant(provider, prompt, onStatus = () => {}, own = 
   const details = providerDetails(provider);
   const disposable = own || details.freshTab === true;
   onStatus(`Opening ${details.label}...`);
-  const tabId = await getTab(provider, onStatus, own);
-  try { return await converse(tabId, provider, prompt, onStatus); }
-  finally { if (disposable) try { await chrome.tabs.remove(tabId); } catch (e) { /* already closed */ } }
+  let tab;
+  const followReplacement = (newId, oldId) => {
+    if (tab?.id === oldId) tab.id = newId;
+  };
+  chrome.tabs.onReplaced.addListener(followReplacement);
+  try {
+    tab = await getTab(provider, disposable);
+    await prepareTab(tab, provider, onStatus);
+    const reply = await converse(tab, provider, prompt, onStatus);
+    if (tab.openedByVideomaker) {
+      try { await chrome.tabs.remove(tab.id); } catch { /* already closed */ }
+    }
+    return reply;
+  } catch (error) {
+    if (/No tab with id/i.test(error.message)) {
+      throw new Error(`แท็บ ${details.label} หายไประหว่างทำงาน · กดลองอัตโนมัติอีกครั้ง`);
+    }
+    throw error;
+  } finally {
+    chrome.tabs.onReplaced.removeListener(followReplacement);
+  }
 }
 
-async function converse(tabId, provider, prompt, onStatus) {
+async function converse(tab, provider, prompt, onStatus) {
   onStatus("Sending request...");
-  let ok = (await run(tabId, pagePaste, [prompt, provider])) === "ok";
-  if (ok) { await sleep(700); ok = (await run(tabId, pageSend, [provider])) === "ok"; }
-  if (!ok) { onStatus("Using keyboard fallback..."); await sendViaDebugger(tabId, prompt); }
+  let ok = (await run(tab.id, pagePaste, [prompt, provider])) === "ok";
+  if (ok) { await sleep(700); ok = (await run(tab.id, pageSend, [provider])) === "ok"; }
+  if (!ok) { onStatus("Using keyboard fallback..."); await sendViaDebugger(tab.id, prompt); }
   onStatus(`${providerDetails(provider).label} is writing...`);
   let last = "", stable = 0, seen = false;
   for (let i = 0; i < 360; i++) {            // up to ~12 min (long scripts)
     await sleep(2000);
-    const r = await run(tabId, pageRead, [provider, assistantResponseSelector(provider)]);
+    const r = await run(tab.id, pageRead, [provider, assistantResponseSelector(provider)]);
     if (!r) continue;
     if (r.text) seen = true;
     if (seen && !r.streaming && r.text === last) { if (++stable >= 3) return r.text + (r.pres && r.pres.length ? "\n" + r.pres.join("\n") : ""); } else stable = 0;

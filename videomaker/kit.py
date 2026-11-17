@@ -286,7 +286,8 @@ def ink(w=LW, v=INK, a=255):
 
 
 def shape(c, path, fill, w=LW, v=INK):
-    c.drawPath(path, fill if isinstance(fill, skia.Paint) else fp(fill))
+    if fill is not None:
+        c.drawPath(path, fill if isinstance(fill, skia.Paint) else fp(fill))
     if w: c.drawPath(path, ink(w, v))
 
 
