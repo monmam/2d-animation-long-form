@@ -5,9 +5,11 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,
 header{padding:16px 20px 8px;max-width:860px;margin:0 auto}
 h1{font-size:20px;margin:0 0 10px}h1 small{font-weight:400;color:var(--mut);font-size:12px;margin-left:8px}
 #stepper{display:flex;gap:6px;list-style:none;padding:0;margin:0;flex-wrap:wrap}
-#stepper li{flex:1;min-width:84px;font-size:12px;text-align:center;padding:6px 4px;border-radius:8px;background:var(--line);color:var(--mut)}
-#stepper li.on{background:var(--pri);color:var(--prifg);font-weight:600}
-#stepper li.done{background:var(--ok);color:#fff}
+#stepper li{flex:1;min-width:84px;list-style:none}
+#stepper li button{width:100%;font-size:12px;text-align:center;padding:6px 4px;border:0;border-radius:8px;background:var(--line);color:var(--mut)}
+#stepper li.on button{background:var(--pri);color:var(--prifg);font-weight:600}
+#stepper li.done button{background:var(--ok);color:#fff;cursor:pointer}
+#stepper li button:disabled{cursor:default;opacity:.72}
 main{max-width:860px;margin:0 auto;padding:8px 20px 60px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:14px 0}
 h2{font-size:18px;margin:0 0 6px}p{margin:6px 0}.mut{color:var(--mut);font-size:14px}

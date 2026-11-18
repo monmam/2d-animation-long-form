@@ -201,7 +201,7 @@ PALS = {
     "mint": dict(sky=(190, 236, 222), wall=(226, 248, 238), ground=(110, 176, 150), accent=(250, 170, 60), dark=(40, 86, 84), light=(250, 255, 250), ink=(40, 86, 84), mood="day"),
     "lemon": dict(sky=(255, 236, 140), wall=(255, 248, 206), ground=(214, 170, 70), accent=(70, 120, 220), dark=(96, 70, 30), light=(255, 253, 232), ink=(96, 70, 30), mood="day"),
     "orchid": dict(sky=(222, 190, 240), wall=(244, 226, 250), ground=(150, 106, 190), accent=(255, 196, 70), dark=(66, 40, 100), light=(255, 248, 255), ink=(66, 40, 100), mood="day"),
-    "dusk": dict(sky=(70, 56, 120), wall=(110, 86, 150), ground=(60, 44, 96), accent=(255, 170, 90), dark=(24, 18, 48), light=(255, 226, 170), ink=(255, 244, 220), mood="night"),
+    "dusk": dict(sky=(35, 49, 78), wall=(72, 82, 102), ground=(50, 58, 76), accent=(246, 158, 78), dark=(21, 28, 46), light=(255, 220, 160), ink=(255, 244, 220), mood="night"),
 }
 PAL_ORDER = ["sunrise", "lagoon", "mint", "lemon", "orchid", "dusk"]
 # camera set-ups: base zoom, focal x, focal y (fractions), pan across the shot, zoom change during the shot
@@ -210,17 +210,90 @@ CAMS = [(1.00, .5, .5, 0, .07), (1.30, .30, .55, .16, 0), (1.18, .70, .52, -.16,
 GESTS = [("gesture", "down"), ("present", "hip"), ("chin", "down"), ("push", "hold"), ("hip", "gesture"), ("down", "present")]
 
 
+def whip_transition(TL, i):
+    """Use a whip on selected story transitions, not on every edit."""
+    if i <= 0 or i >= len(TL): return False
+    spec = TL[i]["spec"]
+    choice = str(spec.get("transition", "")).lower()
+    if choice: return choice == "whip"
+    if spec.get("kind") in ("insert", "map"): return True
+    prev = TL[i - 1]["spec"]
+    return spec.get("kind") == "scene" and spec.get("set") != prev.get("set")
+
+
 def annotate(name, proj):
     """Keep staging stable within a location and vary the camera by shot."""
-    order, k = [], 0
+    order, k, visits = [], 0, {}
+    active_set, active_variant = None, 0
+    cast = proj.get("cast") or {}
+    scene_descriptions = {str(s.get("name", "")): str(s.get("description", ""))
+                          for s in proj.get("needs_scenes", []) if isinstance(s, dict)}
+    scene_seen = False
     for i, x in enumerate(proj["shots"]):
+        if x.get("kind") == "scene":
+            chars = x.get("chars")
+            if chars:
+                scene_seen = True
+            elif scene_seen and cast:
+                # The storyboard model sometimes forgets `chars`; render a
+                # relevant cast member instead of several empty talking scenes.
+                context = " ".join([str(x.get("set", "")), str(x.get("tag", ""))]
+                                   + [str(line.get("text", "")) for line in x.get("lines", [])]).lower()
+                keys = list(cast)
+                if any(term in context for term in ("washington", "policy", "license", "official", "security")):
+                    preferred = [key for key in keys if any(term in key.lower() for term in ("official", "regulator", "government"))]
+                else:
+                    preferred = [key for key in keys if any(term in key.lower() for term in ("buyer", "customer", "trader", "merchant"))]
+                x["chars"] = [preferred[0] if preferred else keys[0]]
+                scene_seen = True
+            else:
+                # Allow one opening establishing frame with no character.
+                scene_seen = True
         if x.get("kind") == "card":
-            pn = PAL_ORDER[(k * 2) % 5]; k += 1; x["variant"] = 0
+            pn = PAL_ORDER[(k * 2) % 5]; k += 1; x["variant"] = 0; active_set = None
         else:
             st = x.get("set", "office")
             if st not in order: order.append(st)
-            pn = PAL_ORDER[(order.index(st) * 5 + 1) % len(PAL_ORDER)]
-            x["variant"] = 0
+            # Keep a consistent low-key ink palette across story locations.
+            # The built-in Paris sets retain their established treatment.
+            if x.get("kind") in ("insert", "map"):
+                pn = "dusk"
+            elif st not in ("office", "sky", "flat"):
+                # New storyboards should state time_of_day explicitly. Older
+                # approved scene art was composed for the dusk palette, so keep
+                # that fallback until the artwork has been regenerated; applying
+                # a bright daylight palette to its night-lighting branch creates
+                # oversized, flat light blobs.
+                tod = str(x.get("time_of_day", "")).lower()
+                context = " ".join([st, str(x.get("tag", "")), scene_descriptions.get(st, "")]
+                                   + [str(line.get("text", "")) for line in x.get("lines", [])]).lower()
+                if tod in ("day", "dawn", "dusk", "night"):
+                    is_night = tod in ("dusk", "night")
+                    is_dawn = tod == "dawn"
+                else:
+                    is_night = any(cue in context for cue in (
+                        "at night", "nighttime", "after dark", "midnight", "late-night", "late night", "at dusk", "sunset"))
+                    is_dawn = any(cue in context for cue in ("at dawn", "sunrise", "morning"))
+                    if not is_night and not is_dawn:
+                        is_night = True
+                if is_night:
+                    pn = "dusk"
+                elif is_dawn:
+                    pn = "sunrise"
+                elif any(cue in st for cue in ("office", "room", "lab", "boardroom")):
+                    pn = "mint"
+                else:
+                    pn = "lagoon"
+            else:
+                pn = PAL_ORDER[(order.index(st) * 5 + 1) % len(PAL_ORDER)]
+            if x.get("kind") == "scene":
+                if st != active_set:
+                    active_variant = visits.get(st, 0)
+                    visits[st] = active_variant + 1
+                x["variant"] = active_variant
+                active_set = st
+            else:
+                x["variant"] = 0; active_set = None
         x["palname"] = pn; x["pal"] = dict(PALS[pn])
         x["_cam"] = CAMS[(i * 5 + x["variant"] * 2) % len(CAMS)]
     n = 0; first = True; prev_card = False
@@ -295,6 +368,8 @@ def cam_state(sh, gt, e):
     if "flash" in fx_ and gt < .25: flash = max(flash, .8 * (1 - gt / .25))
     if "shake" in fx_ and gt < .6:
         a = (.6 - gt) / .6; sx += 14 * a * math.sin(gt * 70); sy += 11 * a * math.cos(gt * 83)
+    if spec.get("visual_action") == "stamp" and .28 < gt < .62:
+        a = (.62 - gt) / .34; sx += 10 * a * math.sin(gt * 82); sy += 8 * a * math.cos(gt * 71)
     if spec.get("_after_card") and gt < .25: flash = max(flash, .95 * (1 - gt / .25))
     if spec.get("kind") != "card":  # gentle hand-held drift
         t = sh["s0"] + gt; sx += 7 * math.sin(t * .9) + 3 * math.sin(t * 2.3); sy += 5 * math.sin(t * 1.1 + 1)
@@ -337,7 +412,7 @@ def _wrap(text, size, maxw, font):
 RED = (214, 40, 40)
 
 
-def draw_prop(c, spec, gt, pal):
+def draw_prop(c, spec, gt, pal, variation=0):
     """Close-up insert: a prop (newspaper, document, cash, price tag) filling the frame, with a headline and a marker circle that draws itself."""
     prop = spec.get("prop", "newspaper"); head = spec.get("headline", ""); dk = pal["dark"]
     K_ = kit.K if hasattr(kit, 'K') else sc.K; pin = kit.back(K_(gt, 0, .45)); c.save(); c.translate(960, 600 + (1 - pin) * 500); c.rotate(math.radians(-3 + 2 * (1 - pin))); c.scale(.6 + .4 * pin, .6 + .4 * pin)
@@ -355,11 +430,33 @@ def draw_prop(c, spec, gt, pal):
         c.drawCircle(-420, yb + 70, 36, kit.fp((236, 196, 60))); c.drawRect(skia.Rect(-495, 240, -175, 295), kit.fp((120, 140, 110)))
         for k in range(7): c.drawLine(-130, yb + 14 + k * 38, 500, yb + 14 + k * 38, kit.ink(9, (150, 142, 128)))
     elif prop == "document":
-        kit.rect(c, -430, -350, 430, 350, (250, 250, 246), 7, 6, dk)
+        # Hands holding the insert echo the reference's tactile paper cutaways.
+        sleeve = (42, 58, 96) if variation % 2 == 0 else (54, 74, 86)
+        skin = (190, 128, 92)
+        kit.poly(c, [(-590, 390), (-545, 225), (-430, 215), (-390, 430)], sleeve, 7, dk)
+        kit.poly(c, [(590, 390), (545, 225), (430, 215), (390, 430)], sleeve, 7, dk)
+        kit.circ(c, -420, 205, 44, skin, 6, dk); kit.circ(c, 420, 205, 44, skin, 6, dk)
+        headline = head.lower()
+        tech = any(k in headline for k in ("chip", "ai", "gpu")) and variation % 2 == 0
+        page = (225, 238, 238) if tech else (244, 238, 220)
+        kit.rect(c, -430, -350, 430, 350, page, 7, 6, dk)
+        if tech:
+            for gx in range(-360, 361, 48): c.drawLine(gx, -300, gx, 290, kit.ink(2, (150, 176, 178)))
+            for gy in range(-300, 291, 48): c.drawLine(-360, gy, 360, gy, kit.ink(2, (150, 176, 178)))
+            kit.rect(c, -105, 28, 105, 238, (72, 105, 118), 6, 5, dk)
+            for pin in range(-80, 81, 40):
+                kit.line(c, pin, 0, pin, -26, 4, dk); kit.line(c, pin, 238, pin, 265, 4, dk)
+                kit.line(c, -132, pin + 133, -105, pin + 133, 4, dk); kit.line(c, 105, pin + 133, 132, pin + 133, 4, dk)
+        else:
+            # A letterhead and sparse ruled fields, rather than a repeated blank sheet.
+            c.drawLine(-355, -180, 355, -180, kit.ink(5, dk))
+            for k in range(5):
+                y = -70 + k * 53
+                c.drawLine(-345, y, 345 - (k % 2) * 92, y, kit.ink(7, (154, 157, 158)))
+            c.drawLine(-70, 225, 350, 225, kit.ink(5, (154, 157, 158)))
         rows = _wrap(head, 100, 760, kit.FONT_LABEL) or [""]
         for k, r in enumerate(rows): kit.label(c, r, 0, -230 + k * 108, 100, (40, 44, 80), kit.FONT_LABEL, align="center", skew=0)
         ring = (0, -230 + (len(rows) - 1) * 54 - 34, max(kit.text_w(r, 100, kit.FONT_LABEL) for r in rows) / 2 + 40, 54 * len(rows) + 46)
-        for k in range(8): c.drawLine(-360, -10 + k * 46, 360 - (k % 3) * 90, -10 + k * 46, kit.ink(8, (170, 170, 180)))
         c.drawCircle(280, 270, 62, kit.fp(pal["accent"])); c.drawCircle(280, 270, 62, kit.ink(6, dk)); c.drawCircle(280, 270, 40, kit.ink(4, dk))
     elif prop == "cash":
         for k, (dx, dy, rot) in enumerate(((-120, 40, -9), (80, 10, 4), (0, -50, -1))):
@@ -439,6 +536,12 @@ def draw_shot(name, proj, sh, c, t):
         return
     if kind == "map":
         draw_map(c, spec, gt, spec.get("pal") or PALS["sunrise"]); return
+    if kind == "insert":
+        # Inserts are object close-ups. Do not inherit the default Paris office
+        # (or any story location) when the storyboard intentionally has no set.
+        c.drawRect(skia.Rect(-900, -900, W + 900, H + 900), kit.fp(pal["dark"]))
+        c.drawOval(skia.Rect(150, 80, 1770, 1120), kit.fp(pal["wall"], 60, blur=110))
+        draw_prop(c, spec, gt, pal, sh["i"]); return
     st = spec.get("set", "office")
     chars = [(w, proj["cast"][w]) for w in spec.get("chars", [])]
     spk = next((cu for cu in sh["cues"] if cu[3] <= t < cu[4] + .05), None)
@@ -452,18 +555,23 @@ def draw_shot(name, proj, sh, c, t):
         sc.tower(c, W / 2 + 200, 960, 760, t=t)
     elif st in custom_scenes(name):  # assistant-written scene
         fn = custom_scenes(name)[st]
+        # Return to a location with a slightly different background crop so
+        # repeated coverage does not look like a frozen repeated plate.
+        coverage = int(v) % 3
+        scale = (1.0, 1.08, 1.16)[coverage]
+        shift_x = (0, -42, 42)[coverage]
+        c.save(); c.translate(W / 2 + shift_x, H / 2); c.scale(scale, scale); c.translate(-W / 2, -H / 2)
         if (name, st) in _aware: fn(c, t, gt, sc, kit, skia, spec)
         else:  # older scene code with a fixed navy palette: recolour it into this shot's palette
             lp = skia.Paint(); lp.setColorFilter(grade_cf(pal)); c.saveLayer(None, lp)
             fn(c, t, gt, sc, kit, skia, spec); c.restore()
+        c.restore()
     else:
         paper(c, pal)
     if closeup: c.restore()
-    if kind == "insert":
-        c.drawRect(skia.Rect(-900, -900, W + 900, H + 900), kit.fp((0, 0, 0), 150)); draw_prop(c, spec, gt, pal); return
     xs = char_xs(spec, v)
     if closeup:  # one big face (whoever is talking), turned a little toward the other person
-        who_ = spk[1] if spk and spk[1] in dict(chars) else chars[0][0]
+        who_ = spec.get("action_actor") if spec.get("action_actor") in dict(chars) else (spk[1] if spk and spk[1] in dict(chars) else chars[0][0])
         others = [w for w, _ in chars if w != who_]
         chars = [(w, cd) for w, cd in chars if w == who_]
         xs = {who_: W / 2 + (-90 if others and who_ < others[0] else 90 if others else 0)}
@@ -481,10 +589,51 @@ def draw_shot(name, proj, sh, c, t):
             csz, yb, slx = 2.15, 1390, 0; fc = -.72 if bx > 960 else .72 if bx < 960 else .5
         gi = GESTS[(sh["i"] + len(who)) % len(GESTS)]
         arms = tuple(cd.get("arms", gi if talking else ("down", "down")))
+        visual_action = spec.get("visual_action")
+        action_actor = spec.get("action_actor") or (spk[1] if spk else (chars[0][0] if chars else None))
+        is_actor = who == action_actor
+        is_handover = visual_action == "hand_over"
+        action_k = kit.ease_out(sc.K(gt, .04, .28))
+        arm_to = lambda start, end: (start, end, action_k)
+        eyes = "closed" if kit.blink(t, 2.3, bx % 1.1) else cd.get("eyes", "dot")
+        brow = cd.get("brow", 0.0); brow_tilt = cd.get("brow_tilt", 0.0)
+        tilt = cd.get("tilt", 0.0); sweat = -1.0; legs = None; pupil = cd.get("pupil", 0.0)
+        if is_actor and visual_action in ("point", "present"):
+            arms = ("down", arm_to("down", "gesture" if visual_action == "point" else "present")) if bx < 960 else (arm_to("down", "present" if visual_action == "present" else "gesture"), "down")
+        elif is_actor and visual_action == "open":
+            arms = (arm_to("down", "present"), arm_to("down", "present"))
+        elif is_actor and visual_action == "inspect":
+            arms = (arm_to("down", "chin"), "down"); tilt = -5.0; pupil = -.25
+        elif is_actor and visual_action == "write":
+            arms = ("down", arm_to("down", "push")); tilt = 3.0
+        elif is_actor and visual_action == "turn":
+            fc = fc * (1 - action_k) - fc * action_k; tilt = -3.0 * action_k
+        elif is_actor and visual_action == "react":
+            react = max(0.0, 1.0 - gt / .9)
+            eyes = "wide" if react > .12 else eyes; brow += .9 * react
+            sweat = gt * 2.2 if .08 < gt < .95 else -1.0
+            sq = max(sq, .1 * math.exp(-gt * 7))
+            arms = (arm_to("down", "gesture"), arm_to("down", "chin"))
+        elif is_actor and visual_action == "listen":
+            arms = (arm_to("down", "chin"), "down"); tilt = 2.0 * math.sin(gt * 1.8)
+        elif is_actor and visual_action == "stamp":
+            arms = (arm_to("down", "push"), arm_to("down", "push")); sq = max(sq, .08 * math.exp(-max(gt - .35, 0) * 12))
+        elif is_actor and visual_action == "walk":
+            walk = max(0.0, 1.0 - sc.K(gt, .9, .65)); direction = 1 if bx < 960 else -1
+            bx += direction * 62 * min(gt / .9, 1.0)
+            legs = kit.walk_legs(gt * 7.0, stride=34 * walk, lift=17 * walk)
+            arms = ("gesture", "down"); tilt = 2.0 * math.sin(gt * 7.0) * walk
+        elif is_handover and not is_actor:
+            arms = (arm_to("down", "hold"), arm_to("down", "present")); tilt = 2.0 * math.sin(gt * 2.0)
+        elif is_actor and is_handover:
+            arms = (arm_to("down", "present"), arm_to("down", "hold"))
+        bob = 3 * math.sin(t * 2.6 + bx) + (10 * abs(math.sin(gt * 16)) if sl < 1 else 0)
+        if visual_action == "walk" and is_actor:
+            bob += 4 * abs(math.sin(gt * 7.0)) * walk
         kit.draw_char3(c, bx + slx, yb, csz, look_of(proj, who), face=cd.get("face", fc), mouth=m,
-                       eyes="closed" if kit.blink(t, 2.3, bx % 1.1) else cd.get("eyes", "dot"),
-                       bob=3 * math.sin(t * 2.6 + bx) + (10 * abs(math.sin(gt * 16)) if sl < 1 else 0), squash=sq, hat=cd.get("hat", False),
-                       arms=arms, brow=cd.get("brow", 0.0), rim="#CFE0FF" if st == "office" else None)
+                       eyes=eyes, bob=bob, squash=sq, hat=cd.get("hat", False),
+                       arms=arms, brow=brow, brow_tilt=brow_tilt, tilt=tilt, sweat=sweat, legs=legs, pupil=pupil,
+                       rim=cd.get("rim") or ((255, 220, 160) if pal.get("mood") == "night" else (238, 246, 255)))
     if st == "office": sc.office_night(c)
     elif st == "sky": kit.night(c, [("pool", W / 2 + 200, 560, 900, .8)], "#6A78B8")
 
@@ -551,8 +700,10 @@ def render_one(args):
         if not stills and (f - n0) % FPS == 0:
             say(f"ช็อต {i + 1} · วาดแล้ว {f - n0}/{n1 - n0} เฟรม")
         t = f / FPS; e = kit.ease((f - n0) / max(n1 - n0 - 1, 1)); wx = sig = 0
-        if i > 0 and f - n0 < 4: wx = (4 - (f - n0)) ** 2 * 52; sig = (4 - (f - n0)) * 18
-        if i < len(TL) - 1 and n1 - f <= 5 and not card: wx = -((6 - (n1 - f)) ** 2) * 34; sig = (6 - (n1 - f)) * 16
+        if i > 0 and f - n0 < 4 and whip_transition(TL, i):
+            wx = (4 - (f - n0)) ** 2 * 52; sig = (4 - (f - n0)) * 18
+        if i < len(TL) - 1 and n1 - f <= 5 and not card and whip_transition(TL, i + 1):
+            wx = -((6 - (n1 - f)) ** 2) * 34; sig = (6 - (n1 - f)) * 16
         c.clear(kit.C((0, 0, 0))); c.save()
         if card: z, cx_, cy_, sx_, sy_, fl = 1 + .04 * e, W / 2, H / 2, 0, 0, 0
         else:
@@ -616,7 +767,9 @@ def cmd_pilot(name):
     indices = [sh["i"] for sh in TL if sh["s0"] < end_at]
     actual_end = TL[indices[-1]]["s1"]
     d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
-    todo = [i for i in indices if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
+    # A pilot is a visual review render. Rebuild its shots from current scene
+    # code and renderer even when old shot videos are already on disk.
+    todo = indices
     render_pending_shots(name, TL, todo)
     join_shots(name, indices, "pilot.mp4")
     say("pilot:", os.path.join(pdir(name), "pilot.mp4"), "| %.1fs" % actual_end)
@@ -631,10 +784,10 @@ def render_pending_shots(name, timeline_shots, indices):
         pool.map(render_one, [(name, i, False) for i in ordered], chunksize=1)
 
 
-def cmd_render(name):
+def cmd_render(name, fresh=False):
     _imports(); proj = load(name); n = len(proj["shots"]); preflight(name, proj)
     d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
-    todo = [i for i in range(n) if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
+    todo = list(range(n)) if fresh else [i for i in range(n) if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
     render_pending_shots(name, timeline(name, proj), todo)
     join_shots(name, range(n), "video.mp4")
     say("video:", os.path.join(pdir(name), "video.mp4"))
@@ -642,7 +795,7 @@ def cmd_render(name):
 
 # ------------------------------------------------------------------ audio
 def _music(total, cues_black):
-    """Original soft A-minor loop: bass + pad + pluck, numpy only. Silent under black cards."""
+    """Original light swing bed: warm bass, short chord chops and a soft offbeat pulse."""
     n = int(total * SR); t = np.arange(n) / SR; bpm = 104; beat = 60 / bpm
     chords = [(110.0, (220.0, 261.6, 329.6)), (87.3, (174.6, 220.0, 261.6)), (73.4, (146.8, 174.6, 220.0)), (82.4, (164.8, 207.7, 246.9))]
     y = np.zeros(n)
@@ -654,19 +807,109 @@ def _music(total, cues_black):
         if b % 4 == 0:
             pad = sum(np.sin(2 * np.pi * f * np.arange(min(int(4 * beat * SR), n - s0)) / SR) for f in ch) * .06
             y[s0:s0 + len(pad)] += pad * np.minimum(1, np.arange(len(pad)) / (SR * .3))
-        if b % 2 == 1:
-            for f in ch: y[s0:s0 + L] += .05 * np.sin(2 * np.pi * f * 2 * tt) * np.exp(-tt * 9)
-    for (a, b_) in cues_black:  # silence on black cards
-        y[int(a * SR): int(b_ * SR)] *= np.linspace(1, 0, max(1, int(b_ * SR) - int(a * SR))) ** 2
+        # Short chord chops on the swung offbeat keep the bed moving without
+        # competing with narration or resembling a recognizable melody.
+        off = int((b * beat + beat * .66) * SR)
+        chop = min(int(beat * .27 * SR), n - off)
+        if chop > 0:
+            u = np.arange(chop) / SR; env_chop = np.exp(-u * 13)
+            for f in ch:
+                reed = (np.sin(2 * np.pi * f * u) + .34 * np.sin(4 * np.pi * f * u)
+                        + .12 * np.sin(6 * np.pi * f * u))
+                y[off:off + chop] += .018 * reed * env_chop
+    # Fade out into black chapter cards, hold near silence, then fade back in.
+    for (a, b_) in cues_black:
+        i0, i1 = max(0, int((a - .12) * SR)), max(0, int(a * SR))
+        i2, i3 = min(n, int(b_ * SR)), min(n, int((b_ + .18) * SR))
+        if i1 > i0: y[i0:i1] *= np.linspace(1, 0, i1 - i0) ** 2
+        if i2 > i1: y[i1:i2] = 0
+        if i3 > i2: y[i2:i3] *= np.linspace(0, 1, i3 - i2) ** 2
     return y
+
+
+def _effect_wave(tag, length, seed):
+    """Small original procedural cues; no external samples or copyrighted recordings."""
+    n = max(1, int(length * SR)); t = np.arange(n, dtype=np.float32) / SR
+    u = np.arange(n, dtype=np.float32) / max(n - 1, 1)
+    rng = np.random.default_rng(seed)
+    noise = rng.standard_normal(n).astype(np.float32)
+    if tag == "whoosh":
+        env = np.maximum(np.sin(np.pi * np.clip(u, 0, 1)), 0.0) ** 1.5
+        sweep = np.sin(2 * np.pi * (170 * t + 310 * t * t))
+        return (.10 * noise + .035 * sweep) * env
+    if tag in ("paper", "marker", "cash"):
+        pulse = np.maximum(0, np.sin(2 * np.pi * (8 if tag == "paper" else 13) * t)) ** 5
+        env = np.exp(-t * (3.0 if tag == "cash" else 4.5))
+        gain = .075 if tag == "cash" else .055
+        return noise * pulse * env * gain
+    if tag == "stamp" or tag == "impact":
+        f0 = 82 if tag == "stamp" else 58
+        tone = np.sin(2 * np.pi * (f0 * t - 18 * t * t)) * np.exp(-t * 15)
+        click = noise * np.exp(-t * 75)
+        return .22 * tone + .065 * click
+    if tag == "pop":
+        f = 760 - 390 * np.clip(u, 0, 1)
+        phase = 2 * np.pi * np.cumsum(f) / SR
+        return .065 * np.sin(phase) * np.exp(-t * 13)
+    if tag == "ping":
+        tone = np.sin(2 * np.pi * 1040 * t) + .35 * np.sin(2 * np.pi * 1560 * t)
+        return .035 * tone * np.exp(-t * 22)
+    if tag == "shutter":
+        click = noise * np.exp(-t * 100)
+        spring = np.sin(2 * np.pi * (380 * t + 110 * t * t)) * np.exp(-t * 24)
+        return .12 * click + .035 * spring
+    if tag == "train":
+        whistle = (np.sin(2 * np.pi * 660 * t) + .45 * np.sin(2 * np.pi * 990 * t)) * np.sin(np.pi * np.clip(u, 0, 1))
+        chug = noise * np.maximum(0, np.sin(2 * np.pi * 7 * t)) ** 6 * np.exp(-t * 1.8)
+        return .035 * whistle + .035 * chug
+    return np.zeros(n, dtype=np.float32)
+
+
+def _sound_effects(total, TL):
+    """Layer restrained, event-led sound cues under the narration."""
+    n = int(total * SR); out = np.zeros(n, dtype=np.float32)
+    lengths = {"whoosh": .24, "paper": .34, "marker": .42, "cash": .48,
+               "stamp": .28, "impact": .22, "pop": .14, "ping": .18, "shutter": .12, "train": .9}
+    valid = set(lengths)
+    def place(tag, at, index):
+        if tag not in valid or at < 0 or at >= total: return
+        cue = _effect_wave(tag, lengths[tag], (index + 1) * 92821 + int(at * 1000))
+        start = int(at * SR); end = min(n, start + len(cue))
+        if end > start: out[start:end] += cue[:end - start]
+
+    for sh in TL:
+        spec = sh["spec"]; kind = spec.get("kind"); start = sh["s0"]
+        if kind == "card":
+            # A quiet low hit gives chapter cards a deliberate punctuation.
+            place("impact", start, sh["i"] * 17)
+            continue
+        # Whooshes match the selected visual whips; ordinary cuts stay clean.
+        if whip_transition(TL, sh["i"]): place("whoosh", max(0, start - .04), sh["i"])
+        cues = spec.get("sfx", [])
+        if isinstance(cues, str): cues = [cues]
+        if not cues:
+            if kind == "insert": cues = ["paper", "marker"]
+            elif kind == "map": cues = ["ping"]
+            else: cues = []
+            if spec.get("stamp"): cues.append("stamp")
+            if spec.get("pop"): cues.append("pop")
+            if spec.get("ending") == "polaroid": cues.append("shutter")
+        at = emphasis_time(sh, .6)
+        used = 0
+        for tag in cues[:2]:
+            tag = str(tag).lower()
+            offset = .12 if tag in ("paper", "stamp", "cash", "impact") else .78 if used else .22
+            place(tag, start + (at if tag in ("stamp", "pop", "impact") else offset), sh["i"] * 17 + used)
+            used += 1
+    return out
 
 
 def cmd_audio(name):
     import soundfile as sf, scipy.signal as ss
     proj = load(name); TL = timeline(name, proj); A = os.path.join(pdir(name), "audio")
-    total = TL[-1]["s1"] + .6; n = int(total * SR); voice = np.zeros(n); black = []
+    total = TL[-1]["s1"] + .6; n = int(total * SR); voice = np.zeros(n)
+    cards = [(sh["s0"], sh["s1"]) for sh in TL if sh["spec"].get("kind") == "card"]
     for sh in TL:
-        pass
         for (key, who, text, t0, t1) in sh["cues"]:
             p = os.path.join(A, key + ".wav")
             if not os.path.exists(p): continue
@@ -675,8 +918,9 @@ def cmd_audio(name):
     sos = ss.butter(2, 72, "hp", fs=SR, output="sos"); voice = ss.sosfilt(sos, voice)
     env = np.convolve(np.abs(voice), np.ones(int(.05 * SR)) / int(.05 * SR), "same"); env = np.minimum(1, env / (env.max() + 1e-9) * 6)
     duck = 1 - .6 * np.convolve(env, np.ones(int(.25 * SR)) / int(.25 * SR), "same")
-    mus = _music(total, black) * .36 * duck
-    mix = np.tanh((voice * 1.0 + mus) * 1.1)
+    mus = _music(total, cards) * .36 * duck
+    fx = _sound_effects(total, TL) * .42
+    mix = np.tanh((voice * 1.0 + mus + fx) * 1.1)
     wav = os.path.join(pdir(name), "mix.wav"); sf.write(wav, mix.astype(np.float32), SR)
     final = os.path.join(pdir(name), "final.mp4"); vid = os.path.join(pdir(name), "video.mp4")
     subprocess.run([FFMPEG, "-v", "error", "-y", "-i", vid, "-i", wav, "-map", "0:v", "-map", "1:a", "-af", "loudnorm=I=-14:TP=-1.5:LRA=7",
@@ -718,6 +962,7 @@ if __name__ == "__main__":
     elif cmd == "stills": cmd_stills(nm)
     elif cmd == "pilot": cmd_pilot(nm)
     elif cmd == "render": cmd_render(nm)
+    elif cmd == "render-fresh": cmd_render(nm, fresh=True)
     elif cmd == "audio": cmd_audio(nm)
     elif cmd == "all": cmd_tts(nm); cmd_render(nm); cmd_audio(nm)
     else: print(__doc__); sys.exit(1)

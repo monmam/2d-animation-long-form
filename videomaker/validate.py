@@ -11,6 +11,7 @@ VOICE_NAMES = set(VOICES)
 WPM = 150
 TARGETS = {"short": (200, 380), "long": (1050, 1650)}   # words: ~1.4-2.5 min / ~7-11 min
 MIN_CUSTOM_SCENE_SETS = {"short": 4, "long": 6}
+VISUAL_ACTIONS = {"walk", "open", "point", "present", "inspect", "write", "hand_over", "turn", "react", "listen", "talk", "stamp"}
 # Letters, digits, common punctuation incl. curly quotes and dashes. No other scripts.
 OK_TEXT = re.compile(r"^[A-Za-z0-9\s.,;:!?'\"()\-‘’“”–—…$%&/+#@*=]+$")
 
@@ -32,6 +33,8 @@ def validate(proj, fmt=None, extra_sets=()):
     sets = BUILTIN_SETS | set(extra_sets)
     unknown_sets = set()
     custom_scene_sets = set()
+    first_scene = next((i for i, sh in enumerate(shots)
+                        if isinstance(sh, dict) and sh.get("kind") == "scene"), None)
     for i, sh in enumerate(shots):
         tag = f"shot {i}"
         if not isinstance(sh, dict) or sh.get("kind") not in KINDS:
@@ -42,8 +45,25 @@ def validate(proj, fmt=None, extra_sets=()):
         if sh["kind"] in ("scene", "insert", "map"):
             st = sh.get("set", "office")
             if st not in sets: unknown_sets.add(st)
-            if sh["kind"] == "scene" and st not in BUILTIN_SETS:
-                custom_scene_sets.add(st)
+            if sh["kind"] == "scene":
+                if st not in BUILTIN_SETS: custom_scene_sets.add(st)
+                if i != first_scene and not sh.get("chars"):
+                    err.append(f"{tag}: narrative scene needs at least one visible character")
+                action = sh.get("visual_action")
+                if action is not None and action not in VISUAL_ACTIONS:
+                    err.append(f"{tag}: visual_action must be one of {sorted(VISUAL_ACTIONS)}")
+                actor = sh.get("action_actor")
+                if actor is not None and actor not in (sh.get("chars") or []):
+                    err.append(f"{tag}: action_actor must be listed in chars")
+                if sh.get("chars"):
+                    if action is None: err.append(f"{tag}: scene with characters needs a visual_action")
+                    if actor is None: err.append(f"{tag}: scene with characters needs an action_actor")
+                tod = sh.get("time_of_day")
+                if tod not in ("day", "dawn", "dusk", "night"):
+                    err.append(f"{tag}: time_of_day must be day, dawn, dusk or night")
+                transition = sh.get("transition")
+                if transition is not None and transition not in ("cut", "whip"):
+                    err.append(f"{tag}: transition must be cut or whip")
             for w in sh.get("chars", []):
                 if w not in cast: err.append(f"{tag}: char '{w}' not in cast")
             if not lines: warn.append(f"{tag}: scene with no lines (silent)")

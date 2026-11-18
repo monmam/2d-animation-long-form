@@ -13,7 +13,7 @@ const words = (t) => (t.trim().match(/\S+/g) || []).length;
 const validLength = (n) => n >= P.TARGET[S.fmt].min && n <= P.TARGET[S.fmt].max;
 
 let S = { step: 0, fmt: "short", mode: "suggest", aiProvider: "claude", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
-          facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false };
+          facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false, forceFreshRender: false, forceFreshAudio: false };
 let T = { busy: false, msg: "", err: "", log: [], server: false, providers: { claude: "closed", chatgpt: "closed" }, job: null, checks: [false, false, false, false] };
 
 const save = () => chrome.storage.local.set({ S });
@@ -200,10 +200,14 @@ async function build() {
     else {
       logl(round ? `${providerDetails(S.aiProvider).label} แก้ไฟล์ตามข้อผิดพลาด (รอบ ${round})` : `${providerDetails(S.aiProvider).label} แบ่งสคริปต์เป็นช็อต`);
       const hasShots = (v) => Array.isArray(v.shots) && v.shots.length > 0;
-      let reply = "";
-      for (let k = 0; k < 2 && !proj; k++) {   // the reply must be the WHOLE project; retry once if not
-        reply = await ask(P.project(S.fmt, S.script, S.title, errors));
-        try { proj = extractJSON(reply, hasShots); } catch (e) { logl(`คำตอบของ ${providerDetails(S.aiProvider).label} ไม่ใช่ไฟล์โปรเจกต์เต็ม (ขอใหม่): ` + String(e.message).slice(0, 120)); }
+      let reply = "", repairErrors = errors ? [...errors] : [];
+      for (let k = 0; k < 3 && !proj; k++) {   // require one complete project; pass parser failures back as repair instructions
+        reply = await ask(P.project(S.fmt, S.script, S.title, repairErrors));
+        try { proj = extractJSON(reply, hasShots); } catch (e) {
+          const problem = String(e.message || e).slice(0, 240);
+          logl(`คำตอบของ ${providerDetails(S.aiProvider).label} ไม่ใช่ไฟล์โปรเจกต์เต็ม (ขอใหม่): ` + problem.slice(0, 120));
+          repairErrors = [...(errors || []), `Previous reply was not valid complete JSON (${problem}). Return one complete JSON object with title, narrator, voices, cast, all shots, and needs_scenes. Do not append prose or a second object.`];
+        }
       }
       if (!proj) throw new Error(`${providerDetails(S.aiProvider).label} ไม่ส่งไฟล์โปรเจกต์ที่มี shots กลับมา ลองกด เริ่ม/ทำต่อ อีกครั้ง`);
       needs = Array.isArray(proj.needs_scenes) ? proj.needs_scenes : []; delete proj.needs_scenes;
@@ -218,21 +222,18 @@ async function build() {
         needs.push({ name: nm, description: `${nm.replace(/_/g, " ")} - a background for the video "${S.title}". Shot using it: ${sh}` });
       }
       S.scenesDone = S.scenesDone.filter((x) => !miss.includes(x));      // the validator is the truth: if it says missing, redo it
-      const todo = needs.filter((n) => /^\w{1,24}$/.test(n.name || "") && !S.scenesDone.includes(n.name));
+      const todo = needs.filter((n) => /^\w{1,64}$/.test(n.name || "") && !S.scenesDone.includes(n.name));
+      await save(); // persist newly discovered scene names so resume can continue without rebuilding the storyboard
       if (!todo.length) break;
-      await makeScenes(todo);
+      if (!(await makeScenes(todo, S.forceSceneRefresh ? S.visualFeedback : ""))) throw new Error("สร้างฉากไม่ครบ · งานที่เสร็จแล้วบันทึกไว้ กดเริ่ม/ทำต่อเพื่อลองฉากที่เหลืออีกครั้ง");
       r = await postJob(proj);
       if (r.ok) break;
     }
     if (r.ok) {
       ok = true; S.posted = sig; await save(); T.job = { warnings: r.data.warnings, stats: r.data.stats };
-      if (S.forceSceneRefresh) {
-        logl("ปรับฉากตาม feedback และสร้างภาพตัวอย่างใหม่");
-        if (!(await makeScenes(needs, S.visualFeedback))) throw new Error("สร้างฉากตาม feedback ไม่ครบ ลองกดเริ่ม/ทำต่ออีกครั้ง");
-        S.forceSceneRefresh = false; await save();
-      }
+      if (S.forceSceneRefresh) { S.forceSceneRefresh = false; await save(); }
     }
-    else { errors = r.data.errors || [r.data.error || "unknown"]; S.proj = null; }
+    else { errors = r.data.errors || [r.data.error || "unknown"]; await save(); /* keep this storyboard so Continue can repair it */ }
   }
   if (!ok) throw new Error("ไฟล์โปรเจกต์ไม่ผ่านการตรวจ:\n- " + (errors || []).join("\n- "));
   let has = ((await api(`/job/${S.jobId}`)).data || {}).has || {};
@@ -256,13 +257,31 @@ async function reviseVisuals() {
   S.forceSceneRefresh = true; S.visualFeedback = feedback;
   save(); go(3); await build();
 }
-async function render() {
+async function rerenderPreview() {
+  if (!S.jobId) throw new Error("ไม่พบรหัสงานสำหรับสร้างตัวอย่างใหม่");
+  logl("สร้าง contact sheet ใหม่จากฉากเดิม");
+  await runStep("stills");
+  logl("เรนเดอร์ pilot ใหม่จากฉากเดิม");
+  await runStep("pilot");
+  T.job = (await api(`/job/${S.jobId}`)).data;
+  T.msg = "ภาพตัวอย่างและ pilot อัปเดตแล้ว · ใช้ฉากเดิม ไม่ได้แบ่งช็อตหรือเขียนฉากใหม่";
+  draw();
+}
+async function render(forceFresh = false) {
+  if (forceFresh) { S.forceFreshRender = true; S.forceFreshAudio = true; await save(); }
   const has = ((await api(`/job/${S.jobId}`)).data || {}).has || {};
-  if (!has.render) { logl("เรนเดอร์วิดีโอ"); await runStep("render"); } else logl("เรนเดอร์เสร็จแล้ว ข้าม");
-  if (!has.audio) { logl("ผสมเสียง"); await runStep("audio"); } else logl("ผสมเสียงเสร็จแล้ว ข้าม");
+  if (S.forceFreshRender || !has.render) {
+    logl(S.forceFreshRender ? "เรนเดอร์วิดีโอใหม่ทุกช็อตจากโค้ดฉากปัจจุบัน" : "เรนเดอร์วิดีโอ");
+    await runStep(S.forceFreshRender ? "render-fresh" : "render");
+    S.forceFreshRender = false; S.forceFreshAudio = true; await save();
+  } else logl("เรนเดอร์เสร็จแล้ว ข้าม");
+  if (S.forceFreshAudio || !has.audio) {
+    logl(S.forceFreshAudio ? "ผสมเสียงใหม่กับวิดีโอที่เรนเดอร์ล่าสุด" : "ผสมเสียง");
+    await runStep("audio"); S.forceFreshAudio = false; await save();
+  } else logl("ผสมเสียงเสร็จแล้ว ข้าม");
   T.checks = [false, false, false, false]; go(6);
 }
-function reset() { S = { ...S, step: 0, topics: [], topic: null, script: "", jobId: "", scenesDone: [], own: "", proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false }; T.log = []; save(); draw(); }
+function reset() { S = { ...S, step: 0, topics: [], topic: null, script: "", jobId: "", scenesDone: [], own: "", proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false, forceFreshRender: false, forceFreshAudio: false }; T.log = []; save(); draw(); }
 
 // ---------- views ----------
 const view = {
@@ -318,7 +337,7 @@ const view = {
       <p>${T.busy ? '<span class="spin"></span>' : ""}${esc(T.msg || (T.busy ? "ทำงาน…" : "พร้อมเริ่ม"))}</p>
       ${total ? `<div class="meter"><i style="width:${(done / total) * 100}%"></i></div>` : ""}
       <pre id="logbox">${esc([...T.log, j.log].filter(Boolean).join("\n"))}</pre>
-      <div class="actions"><button id="copylog">คัดลอก log</button>${T.busy ? "" : '<button class="pri" id="build">เริ่ม / ทำต่อ</button><button id="rebuild">สร้างใหม่ทั้งหมด (แบ่งช็อต+เขียนฉากใหม่)</button>'}<button id="back" ${T.busy ? "disabled" : ""}>← สคริปต์</button></div></div>`;
+      <div class="actions"><button id="copylog">คัดลอก log</button>${T.busy ? "" : '<button class="pri" id="build">เริ่ม / ทำต่อ</button><button id="rebuild">เริ่มใหม่ทั้งงาน (เก็บงานเดิมไว้)</button>'}<button id="back" ${T.busy ? "disabled" : ""}>← สคริปต์</button></div></div>`;
   },
   4() {
     return `<div class="card"><h2>ขั้นที่ 5 · ตรวจภาพตัวอย่าง (ด่านที่ 2)</h2>
@@ -326,7 +345,7 @@ const view = {
       <img src="${SERVER}/job/${S.jobId}/file/contact_sheet.png?t=${Date.now()}" alt="contact sheet">
       <h3>ตัวอย่างเคลื่อนไหว · ประมาณ 20 วินาที</h3><video controls src="${SERVER}/job/${S.jobId}/file/pilot.mp4?t=${Date.now()}"></video>
       <label for="visual-feedback">จุดที่ยังไม่เหมือนที่ต้องการ</label><textarea id="visual-feedback" placeholder="เช่น เพิ่มแสงโคมอุ่น ฉากหลังให้มีรายละเอียดขึ้น ตัวละครขยับเป็นจังหวะชัด และเปลี่ยนภาพตามประโยค">${esc(S.visualFeedback)}</textarea>
-      <div class="actions"><button class="pri" id="to-render">ผ่านสไตล์ → เรนเดอร์เต็ม</button><button id="revise" ${T.busy || !S.visualFeedback.trim() ? "disabled" : ""}>ให้ ${providerDetails(S.aiProvider).label} ปรับแล้วทำตัวอย่างใหม่</button><button id="rebuild">สร้างใหม่ทั้งหมด</button><button id="back">← แก้สคริปต์</button></div></div>`;
+      <div class="actions">${T.busy ? "" : `<button id="update-preview">${S.visualFeedback.trim() ? `ให้ ${providerDetails(S.aiProvider).label} ปรับตาม feedback` : "เรนเดอร์ตัวอย่างใหม่ (ใช้ฉากเดิม)"}</button>`}<button class="pri" id="to-render" ${T.busy ? "disabled" : ""}>เรนเดอร์วิดีโอเต็ม</button><button id="back" ${T.busy ? "disabled" : ""}>← กลับขั้นสร้างงาน</button></div></div>`;
   },
   5() {
     const j = T.job || {}, total = j.shots_total || 0, done = j.shots_done || 0;
@@ -354,7 +373,10 @@ const view = {
 };
 
 function draw() {
-  $("#stepper").innerHTML = STEPS.map((s, i) => `<li class="${i === S.step ? "on" : i < S.step ? "done" : ""}">${s}</li>`).join("");
+  $("#stepper").innerHTML = STEPS.map((s, i) => {
+    const reachable = i <= S.step && !T.busy;
+    return `<li class="${i === S.step ? "on" : i < S.step ? "done" : ""}"><button type="button" data-step="${i}" ${reachable ? "" : "disabled"} ${i === S.step ? 'aria-current="step"' : ""}>${s}</button></li>`;
+  }).join("");
   const err = T.err ? `<div class="card"><p class="badc"><b>มีปัญหา</b></p><pre id="errbox">${esc(T.err)}</pre><div class="actions"><button id="copyerr">คัดลอกข้อความนี้</button></div></div>` : "";
   const busyNote = T.busy && S.step < 3 ? `<div class="card"><p><span class="spin"></span>${esc(T.msg || `รอ ${providerDetails(S.aiProvider).label}…`)}</p></div>` : "";
   const keep = document.activeElement && ["own", "title", "script", "yt", "desc", "visual-feedback"].includes(document.activeElement.id);
@@ -371,6 +393,10 @@ function draw() {
 
 function bind() {
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = fn; };
+  document.querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => {
+    const target = Number(b.dataset.step);
+    if (Number.isInteger(target) && target <= S.step && !T.busy) go(target);
+  }));
   document.querySelectorAll("[data-fmt]").forEach((b) => (b.onclick = () => { S.fmt = b.dataset.fmt; save(); draw(); }));
   document.querySelectorAll("[data-provider]").forEach((b) => (b.onclick = () => { S.aiProvider = b.dataset.provider; save(); draw(); }));
   document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; save(); draw(); }));
@@ -379,7 +405,7 @@ function bind() {
   document.querySelectorAll("[data-chk]").forEach((b) => (b.onchange = () => { T.checks[+b.dataset.chk] = b.checked; draw(); }));
   const own = $("#own"); if (own) own.oninput = () => { S.own = own.value; save(); };
   const sc = $("#script"); if (sc) sc.oninput = () => { S.script = sc.value; save(); updateMeter(); };
-  const fb = $("#visual-feedback"); if (fb) fb.oninput = () => { S.visualFeedback = fb.value; save(); const b = $("#revise"); if (b) b.disabled = T.busy || !fb.value.trim(); };
+  const fb = $("#visual-feedback"); if (fb) fb.oninput = () => { S.visualFeedback = fb.value; save(); const b = $("#update-preview"); if (b) b.textContent = fb.value.trim() ? `ให้ ${providerDetails(S.aiProvider).label} ปรับตาม feedback` : "เรนเดอร์ตัวอย่างใหม่ (ใช้ฉากเดิม)"; };
   for (const [id, key] of [["title", "title"], ["yt", "ytTitle"], ["desc", "desc"]]) { const e = document.getElementById(id); if (e) e.oninput = () => { S[key] = e.value; save(); }; }
   const copy = async (text, btn) => {
     try { await navigator.clipboard.writeText(text); }
@@ -400,11 +426,18 @@ function bind() {
   on("regen", () => wrap(makeScript));
   on("approve", () => { go(3); wrap(build); });
   on("build", () => wrap(build));
-  on("rebuild", () => { S.proj = null; S.posted = ""; S.projSig = ""; S.scenesDone = []; S.forceSceneRefresh = true; save(); go(3); wrap(build); });
-  on("revise", () => { go(3); wrap(reviseVisuals); });
-  on("to-render", () => { go(5); wrap(render); });
+  on("rebuild", () => {
+    const previousJob = S.jobId;
+    S.jobId = "j" + Date.now().toString(36);
+    S.proj = null; S.posted = ""; S.projSig = ""; S.scenesDone = []; S.needs = [];
+    S.forceSceneRefresh = true; S.forceFreshRender = false; S.forceFreshAudio = false; S.visualFeedback = "";
+    T.log = previousJob ? [`เริ่มงานภาพใหม่ · เก็บงานเดิม ${previousJob} ไว้`] : ["เริ่มงานภาพใหม่จากสคริปต์ที่อนุมัติ"];
+    save(); go(3); wrap(build);
+  });
+  on("update-preview", () => S.visualFeedback.trim() ? (go(3), wrap(reviseVisuals)) : wrap(rerenderPreview));
+  on("to-render", () => { go(5); wrap(() => render(true)); });
   on("render", () => wrap(render));
-  on("back", () => go(Math.max(0, S.step === 3 || S.step === 4 || S.step === 6 ? 2 : S.step - 1)));
+  on("back", () => go(Math.max(0, S.step - 1)));
   on("new", reset);
   on("c-path", () => navigator.clipboard.writeText(`~/videomaker_projects/${S.jobId}/final.mp4`));
   on("c-title", () => navigator.clipboard.writeText(S.ytTitle));

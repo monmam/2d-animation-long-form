@@ -321,5 +321,14 @@ export function extractCode(text) {
   code = code.replace(/[\u201c\u201d\u201e]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/[\u2013\u2014]/g, "-").replace(/\u2026/g, "...");
   code = code.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd\u25af]/g, "").replace(/\t/g, "    ");
   code = code.split("\n").map((l) => { const m = l.match(/^\s*@(\d+) ?(.*)$/); return m ? "    ".repeat(+m[1]) + m[2] : l; }).join("\n");
+  // Some web replies omit @N on the first function-body line. Repair only
+  // unindented lines inside draw_*; keep explicit @N nesting unchanged.
+  let inScene = false;
+  code = code.split("\n").map((line) => {
+    if (/^\s*def draw_[A-Za-z0-9_]+\s*\(/.test(line)) { inScene = true; return line.trimStart(); }
+    if (inScene && /^\s*SCENES\s*=/.test(line)) { inScene = false; return line.trimStart(); }
+    if (inScene && line.trim() && !/^\s/.test(line)) return `    ${line}`;
+    return line;
+  }).join("\n");
   return code.replace(/^\n+/, "").replace(/\s+$/, "") + "\n";
 }

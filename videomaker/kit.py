@@ -302,7 +302,13 @@ def circ(c, x, y, r, fill, w=LW, v=INK):
     p = skia.Path(); p.addCircle(x, y, r); shape(c, p, fill, w, v); return p
 
 
-def oval(c, x0, y0, x1, y1, fill, w=LW, v=INK):
+def oval(c, x0, y0, x1, y1, fill, *args, w=LW, r=0, v=INK):
+    # Accept both oval's native (w, v) form and rect-style (w, r, v) calls
+    # commonly emitted by scene generators. Radius has no effect on an oval.
+    if len(args) == 1: w = args[0]
+    elif len(args) == 2: w, v = args
+    elif len(args) == 3: w, r, v = args
+    elif len(args) > 3: raise TypeError("oval accepts fill plus (w, v) or (w, r, v)")
     p = skia.Path(); p.addOval(skia.Rect(x0, y0, x1, y1)); shape(c, p, fill, w, v); return p
 
 

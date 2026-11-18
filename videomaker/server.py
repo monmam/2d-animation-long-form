@@ -22,7 +22,7 @@ from validate import validate  # noqa: E402
 ROOT = os.environ.get("VIDEOMAKER_PROJECTS", os.path.expanduser("~/videomaker_projects"))
 PORT = int(os.environ.get("VIDEOMAKER_PORT", "18765"))
 FILES = {"contact_sheet.png": "image/png", "pilot.mp4": "video/mp4", "final.mp4": "video/mp4", "video.mp4": "video/mp4"}
-STEPS = {"tts", "stills", "pilot", "render", "audio"}
+STEPS = {"tts", "stills", "pilot", "render", "render-fresh", "audio"}
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Static screen for assistant-written scene code. Not a sandbox: the user still reviews the code before approving.
 BAD_CODE = re.compile(r"\b(import|open|exec|eval|compile|globals|locals|getattr|setattr|delattr|input|breakpoint|"
