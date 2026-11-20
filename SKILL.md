@@ -54,6 +54,53 @@ Render time on 2 CPUs is roughly 1 minute of video per 10-15 minutes of renderin
 
 ## Style bible (match all of it)
 
+### Local reference study, 21 November 2026
+
+The current local references are `examples/The Ancient Jar That Warned an Empire.mp4` (64.90 seconds) and `examples/Why Perfect Railroads Don't Work.mp4` (65.22 seconds). Both are 1080x1920 at 30 fps. Apply the principles below when the user requests these references. Their compositions require a dedicated portrait storyboard.
+
+Evidence scope. Inspected sequential images every 0.2 seconds throughout both videos, then consecutive 30 fps frames at jar 0.70-1.70 and 55.90-56.90, and railroad 14.00-15.00 and 60.70-61.70. This is a visual study using burned-in captions. Voice identity, music, SFX, exact speech alignment, production software and historical accuracy remain unverified.
+
+Observed visual direction
+
+- Simple expressive 2D puppet characters appear over highly detailed environments with perspective, textured materials, reflective metal, contact shadows, soft depth blur and motivated lighting. The backgrounds have a rendered three-dimensional appearance. Source production technique cannot be determined from the frames.
+- Establish a clear foreground object, middle-ground actor and distant environment. Keep prop design and geography consistent across different camera views of the same event.
+- Camera motion follows the information. Jar 0.7-1.7 rapidly approaches the dragon mouth as the caption identifies the bronze ball. Railroad 14-15 approaches the rail gap while the boss leans down to inspect it. Jar 49-56 enters the mechanism and follows the pendulum and rod. Railroad 60.7-61.7 advances along the bridge toward the approaching train.
+- Include dedicated views of objects, mechanisms and consequences. Define object position, pivot, state and action timing in the storyboard. A generic room drawing and whole-frame zoom cannot express every required action.
+- Facial expressions change with the beat. Examples include the scientist's alarm, the court's laughter, the boss turning purple, the worker's confidence and the passenger's discomfort. Body lean and arm gesture support the same emotion.
+- Motion stays selective. Hold a readable face or prop while the camera moves, then animate the specific action. Avoid compulsory bouncing, flash, shake or decorative particles on every shot.
+- Consecutive frames show both continuous camera approaches and blended scene changes. Design transitions for each scene relationship.
+- Captions use a consistent small bold white sans-serif face with a dark outline near the lower-middle of the frame. Groups are often one to three words. Preserve room around faces and the object being explained. Exact synchronization requires audio timestamps.
+
+Story progression from visible captions and actions
+
+| Time, approximately | Ancient jar | Railroad |
+|---|---|---|
+| 0-7 s | A ball in a dragon mouth and an instruction to run create immediate curiosity, followed by the court laughing. | A worker saws gaps every thirty-nine feet, then the competing railway projects establish the stakes. |
+| 7-20 s | Show the jar's eight dragons, balls and frogs, contrast the emperor's power with his disbelief, then drop one ball without a visible earthquake. | Show the prize for finishing first, introduce the junior engineer, inspect the gap and show the boss objecting. |
+| 20-33 s | An unmoving drink makes the lack of shaking visible. Ridicule and expulsion follow. | Contrast the rival's smooth joints with the gapped railway and the different passenger experience. |
+| 33-47 s | At night all balls drop. The inventor warns the guards, is dismissed again, then the palace is shown ruined the next morning. | Newspaper and passenger reactions establish apparent failure, then seasonal measurements show the gaps shrinking. |
+| 47-59 s | Move inside the jar and follow pendulum to rod to dragon jaw to falling ball. | Show hot rails pushing against each other and the engineered gaps finally closing. |
+| 59-end | Return to the jar, then use a ground cross-section to show the distant earthquake underneath the empire. | The smooth railway buckles, the approaching train derails, and the original gaps become the payoff. |
+
+Authoring rules derived from this study
+
+1. Begin with a concrete surprising action. Establish the object and its spatial relationship immediately.
+2. Give the protagonist an apparently absurd choice and show a credible social objection.
+3. Make doubt, failure, reversal and explanation visible through actions and props.
+4. Reuse the original object at the payoff so the audience understands its changed meaning.
+5. For a mechanism explanation, allocate successive shots to input, moving part, contact, output and real-world consequence.
+6. Storyboard subject, framing, focus point, camera path, prop action, expression, caption and duration for each beat before generating the environment.
+7. Keep environmental detail attached to architecture, material, work or story context. Reserve decorative effects for an identifiable event.
+8. Maintain original artwork and character designs. Use the observed filmmaking principles to guide new stories.
+
+Implementation implications
+
+The renderer now supports optional camera_path and prop_motion tracks. A camera_path has start, duration and from/to arrays of world x, world y, zoom. A named prop_motion track has start, duration and from/to arrays of displacement x, displacement y, rotation in degrees, scale. Scene code calls kit.begin_prop(c, spec, name, gt, pivot_x, pivot_y), draws that moving part and calls c.restore(). Tracks use smooth interpolation and hold their endpoint poses outside the scheduled interval.
+
+Scene-specific artwork must use the named track for its motion to appear. Shots can enable captions with captions:true. The renderer groups narration into at most three words, uses a bold white outlined sans-serif face, and estimates timing from each line's measured duration. Optional line word_times supplies real per-word [start,end] timestamps in seconds relative to that spoken line. Estimated timing is approximate.
+
+Set project aspect to portrait for 1080x1920 output or landscape for 1920x1080. Legacy projects default to landscape. Scene art stays in the 1920x1080 world. Portrait uses a central 608-pixel-wide view at zoom 1, with focus-aware camera movement. Compose the subject near world x=960, stage dialogue within x=800-1120, and keep key motion inside the camera viewport. The renderer provides portrait card wrapping, fitted inserts, vertical map routes and output-space text overlays. Richer environment assets still require work to approach the references. Verify a short animated sample of the key action before rendering a complete story.
+
 - **Ink:** one uniform near-black outline (#18161B) about 6 px at 1080p on everything: characters, furniture, buildings, props.
 - **Characters:** big circle head (no neck) on a pill body about as wide as the head; plain stick legs with no feet; thin ink-line arms drawn over the body with small round hands. Flat skin with a hard-edged shadow crescent at the bottom of the head (offset copy of the head, set difference). Dot eyes with a tiny highlight, short brow lines, small mouth. 3/4 turn: features slide toward the facing side, far eye narrows. Optional pale rim light on the lamp side.
 - **Expressions:** dot, half-lidded (smug), wide (shocked, white with pupil), closed (happy or blink). Mouths: smile, smirk, flat, o, mid, open (teeth plus tongue). Sweat drop, sparkle on a grin.

@@ -50,6 +50,22 @@ SAMPLE = {
 def pdir(name): return os.path.abspath(name)
 
 
+def output_size(proj):
+    return (1080, 1920) if proj.get("aspect") == "portrait" else (W, H)
+
+
+def reusable_shot(path, dimensions):
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path + ".size.json", encoding="utf-8") as metadata:
+            return json.load(metadata) == list(dimensions)
+    except FileNotFoundError:
+        return dimensions == (W, H)  # legacy renders were landscape
+    except (OSError, ValueError):
+        return False
+
+
 def load(name):
     with open(os.path.join(pdir(name), "project.json"), encoding="utf-8") as f:
         proj = json.load(f)
@@ -230,6 +246,7 @@ def annotate(name, proj):
                           for s in proj.get("needs_scenes", []) if isinstance(s, dict)}
     scene_seen = False
     for i, x in enumerate(proj["shots"]):
+        x["_portrait"] = proj.get("aspect") == "portrait"
         if x.get("kind") == "scene":
             chars = x.get("chars")
             if chars:
@@ -315,6 +332,10 @@ def annotate(name, proj):
 def char_xs(spec, v):
     """Standing x of each character in a shot (shared by the layout and the camera)."""
     chars = spec.get("chars", []); xs = {}
+    if spec.get("_portrait"):
+        names = sorted(chars)
+        return {who: 960 if len(names) == 1 else 800 + 320 * i / (len(names) - 1)
+                for i, who in enumerate(names)}
     if len(chars) == 1: xs[chars[0]] = [960, 640, 1280, 800, 1130][v % 5]
     elif len(chars) > 1:
         names = sorted(chars)
@@ -371,7 +392,12 @@ def cam_state(sh, gt, e):
     if spec.get("visual_action") == "stamp" and .28 < gt < .62:
         a = (.62 - gt) / .34; sx += 10 * a * math.sin(gt * 82); sy += 8 * a * math.cos(gt * 71)
     if spec.get("_after_card") and gt < .25: flash = max(flash, .95 * (1 - gt / .25))
-    if spec.get("kind") != "card":  # gentle hand-held drift
+    camera = spec.get("camera_path")
+    if camera:
+        progress = max(0.0, min(1.0, (gt - camera.get("start", 0)) / camera["duration"]))
+        progress = progress * progress * (3 - 2 * progress)
+        cx, cy, z = [a + (b - a) * progress for a, b in zip(camera["from"], camera["to"])]
+    if spec.get("kind") != "card" and not camera:  # gentle hand-held drift
         t = sh["s0"] + gt; sx += 7 * math.sin(t * .9) + 3 * math.sin(t * 2.3); sy += 5 * math.sin(t * 1.1 + 1)
     return z, cx, cy, sx, sy, flash
 
@@ -495,6 +521,8 @@ def draw_map(c, spec, gt, pal):
             (p.moveTo if a == 0 else p.lineTo)(x, y)
         p.close(); c.drawPath(p, kit.fp((58, 92, 92))); c.drawPath(p, kit.ink(6, (14, 20, 36)))
     n = len(names); pts = [(300 + i * (1320 / (n - 1)), 640 + (-1) ** i * (130 + 40 * ((seed + i) % 3))) for i in range(n)]
+    if spec.get("_portrait"):
+        pts = [(960, 220 + i * 600 / (n - 1)) for i in range(n)]
     total = K_(gt, .5, 2.6); seg = total * (n - 1); riding = pts[0]
     for i in range(n - 1):
         (x0, y0), (x1, y1) = pts[i], pts[i + 1]; f = min(max(seg - i, 0), 1)
@@ -509,7 +537,8 @@ def draw_map(c, spec, gt, pal):
         pu = kit.pop(on) if on else 0
         if pu <= 0: continue
         c.drawCircle(x, y, 46 * pu, kit.fp((255, 196, 80), 90, blur=14)); c.drawCircle(x, y, 22 * pu, kit.fp((255, 196, 80))); c.drawCircle(x, y, 22 * pu, kit.ink(5, (14, 20, 36)))
-        kit.label(c, names[i].upper(), x, y + 88, 60, (255, 244, 214), kit.FONT_LABEL, align="center", stroke=10, skew=0)
+        size = min(60, 60 * 480 / max(1, kit.text_w(names[i].upper(), 60, kit.FONT_LABEL))) if spec.get("_portrait") else 60
+        kit.label(c, names[i].upper(), x, y + 88, size, (255, 244, 214), kit.FONT_LABEL, align="center", stroke=10, skew=0)
     if seg < n - 1:
         c.drawCircle(riding[0], riding[1], 17, kit.fp((236, 70, 60))); c.drawCircle(riding[0], riding[1], 17, kit.ink(5, (14, 20, 36)))
 
@@ -541,7 +570,14 @@ def draw_shot(name, proj, sh, c, t):
         # (or any story location) when the storyboard intentionally has no set.
         c.drawRect(skia.Rect(-900, -900, W + 900, H + 900), kit.fp(pal["dark"]))
         c.drawOval(skia.Rect(150, 80, 1770, 1120), kit.fp(pal["wall"], 60, blur=110))
-        draw_prop(c, spec, gt, pal, sh["i"]); return
+        c.save()
+        if spec.get("_portrait"):
+            c.translate(960, 540)
+            c.scale(.46, .46)
+            c.translate(-960, -540)
+        draw_prop(c, spec, gt, pal, sh["i"])
+        c.restore()
+        return
     st = spec.get("set", "office")
     chars = [(w, proj["cast"][w]) for w in spec.get("chars", [])]
     spk = next((cu for cu in sh["cues"] if cu[3] <= t < cu[4] + .05), None)
@@ -648,22 +684,44 @@ def emphasis_time(sh, fallback):
     return fallback
 
 
-def draw_overlay(sh, c, t):
+def draw_overlay(sh, c, t, frame_w=W, frame_h=H):
     """Tag, lower-third, stamp and pop text sit on the screen, never cropped by the camera."""
     spec = sh["spec"]; gt = t - sh["s0"]; pal = spec.get("pal") or PALS["sunrise"]; pop = kit.pop
-    if spec.get("tag"): sc.tag(c, spec["tag"], sc.K(gt, .1, .4))
-    if spec.get("name"): sc.lower_third(c, spec["name"], spec.get("sub", ""), sc.K(gt, .3, .4), 80, 760)
+    portrait = frame_h > frame_w
+    if spec.get("tag"):
+        c.save()
+        scale = min(1, (frame_w - 100) / max(1, kit.text_w(spec["tag"], 44) + 64))
+        c.scale(scale, scale)
+        sc.tag(c, spec["tag"], sc.K(gt, .1, .4), 50 / scale, (160 if portrait else H - 86) / scale)
+        c.restore()
+    if spec.get("name"):
+        c.save()
+        scale = min(1, (frame_w - 100) / max(464, kit.text_w(spec["name"], 76) + 84, kit.text_w(spec.get("sub", ""), 40) + 84))
+        c.scale(scale, scale)
+        sc.lower_third(c, spec["name"], spec.get("sub", ""), sc.K(gt, .3, .4), 50 / scale, frame_h * .7 / scale)
+        c.restore()
     stamp_at = emphasis_time(sh, .6)
     pop_at = emphasis_time(sh, .3)
     if spec.get("stamp") and gt > stamp_at:
-        sc.stamp(c, spec["stamp"], 960, 520, sc.K(gt, stamp_at, .2))
+        size = min(150, 150 * frame_w * .7 / max(1, kit.text_w(spec["stamp"], 150, sc.MARKER) + 100))
+        sc.stamp(c, spec["stamp"], frame_w / 2, frame_h * .48, sc.K(gt, stamp_at, .2), size=size)
     if spec.get("pop") and gt > pop_at:
-        pu = pop(sc.K(gt, pop_at, .3)); c.save(); c.translate(W / 2, 240); c.rotate(math.radians(-4)); c.scale(pu, pu)
-        kit.label(c, spec["pop"], 0, 0, 130, pal["accent"] if pal["mood"] == "day" else (184, 240, 74), kit.FONT_HAND, align="center", stroke=15); c.restore()
+        pu = pop(sc.K(gt, pop_at, .3)); c.save(); c.translate(frame_w / 2, frame_h * .22); c.rotate(math.radians(-4)); c.scale(pu, pu)
+        size = 130 * min(1, frame_w * .8 / max(1, kit.text_w(spec["pop"], 130, kit.FONT_HAND)))
+        kit.label(c, spec["pop"], 0, 0, size, pal["accent"] if pal["mood"] == "day" else (184, 240, 74), kit.FONT_HAND, align="center", stroke=15); c.restore()
+    if spec.get("captions"):
+        from captions import caption_at
+        text = caption_at(sh["cues"], spec.get("lines", []), t)
+        if text:
+            size = 56
+            size *= min(1, (frame_w * .8) / max(1, kit.text_w(text, size, kit.FONT_CAPTION)))
+            kit.label(c, text, frame_w / 2, frame_h * .78, size, (255, 255, 255),
+                      kit.FONT_CAPTION, align="center", stroke=8, skew=0)
 
 
-def polaroid(c, img, k, head, spec):
+def polaroid(c, img, k, head, spec, frame_w=W, frame_h=H):
     """Camera flash freezes the last frame into a tilted polaroid; a red marker circles the hero and a payoff line is written."""
+    W, H = frame_w, frame_h
     c.clear(kit.C((12, 12, 22))); u = kit.ease_out(min(k / .32, 1))
     c.save(); c.translate(W / 2, H / 2 - 56 * u); c.rotate(math.radians(-4.0 * u)); s_ = 1 - .33 * u; c.scale(s_, s_)
     c.drawRect(skia.Rect(-W / 2 - 30, -H / 2 - 30, W / 2 + 70, H / 2 + 200), kit.fp((0, 0, 0), 120, blur=30))
@@ -674,24 +732,54 @@ def polaroid(c, img, k, head, spec):
         cu = min((k - .3) / .4, 1); hx, hy = head[0] - W / 2, head[1] - H / 2; ring = skia.Path()
         ring.addArc(skia.Rect(hx - 185, hy - 190, hx + 195, hy + 175), -110, 352.0 * kit.ease(cu)); c.drawPath(ring, kit.ink(18, RED))
     if k > .68:
-        kit.label(c, spec.get("payoff", "THE END"), -W / 2 + 40, H / 2 + 128, 118, RED, kit.FONT_HAND, skew=0, alpha=min((k - .68) / .12, 1))
+        text = spec.get("payoff", "THE END")
+        size = min(118, 118 * (W - 80) / max(1, kit.text_w(text, 118, kit.FONT_HAND)))
+        kit.label(c, text, -W / 2 + 40, H / 2 + 128, size, RED, kit.FONT_HAND, skew=0, alpha=min((k - .68) / .12, 1))
     c.restore()
     fl = max(0, 1 - k / .22)
     if fl > 0: c.drawRect(skia.Rect(0, 0, W, H), kit.fp((255, 255, 255), 255 * fl))
+
+
+def draw_portrait_card(c, sh, t, width, height):
+    spec = sh["spec"]
+    text = spec.get("text") or " ".join(line["text"] for line in spec.get("lines", []))
+    cues = sh["cues"]
+    progress = sc.K(t, cues[0][3], max(.5, cues[-1][4] - cues[0][3])) if cues else sc.K(t - sh["s0"], .2, .8)
+    words = text.split()
+    shown = " ".join(words[:math.ceil(progress * len(words))])
+    size = 88
+    rows, row = [], ""
+    for word in shown.split():
+        if row and kit.text_w(row + " " + word, size, kit.FONT_HAND) > width * .8:
+            rows.append(row)
+            row = word
+        else:
+            row = (row + " " + word).strip()
+    if row:
+        rows.append(row)
+    y = height / 2 - (len(rows) - 1) * 60
+    for index, row in enumerate(rows):
+        fit = min(size, size * width * .8 / max(1, kit.text_w(row, size, kit.FONT_HAND)))
+        kit.label(c, row, width / 2, y + index * 120, fit, (255, 255, 255),
+                  kit.FONT_HAND, align="center", skew=0)
 
 
 def render_one(args):
     name, i, stills = args
     _imports(); proj = load(name); TL = timeline(name, proj); sh = TL[i]
     n0, n1 = round(sh["s0"] * FPS), round(sh["s1"] * FPS)
-    surf = skia.Surface(W, H); c = surf.getCanvas()
+    frame_w, frame_h = output_size(proj)
+    portrait = frame_h > frame_w
+    viewport_scale = frame_h / H
+    viewport_width = frame_w / viewport_scale
+    surf = skia.Surface(frame_w, frame_h); c = surf.getCanvas()
     push = sh["spec"].get("push", .06); card = sh["spec"]["kind"] == "card"
     frames = range(n0, n1)
     out = os.path.join(pdir(name), "shots"); os.makedirs(out, exist_ok=True)
     if stills:  # one busy frame: 70% through the shot
         frames = [n0 + int((n1 - n0) * .7)]
     else:
-        p = subprocess.Popen([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+        p = subprocess.Popen([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{frame_w}x{frame_h}", "-r", str(FPS), "-i", "-",
                               "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-threads", "2",
                               "-pix_fmt", "yuv420p", f"{out}/shot_{i:02d}.tmp.mp4"], stdin=subprocess.PIPE)
     polar = sh["spec"].get("ending") == "polaroid" and not card
@@ -708,22 +796,34 @@ def render_one(args):
         if card: z, cx_, cy_, sx_, sy_, fl = 1 + .04 * e, W / 2, H / 2, 0, 0, 0
         else:
             z, cx_, cy_, sx_, sy_, fl = cam_state(sh, t - sh["s0"], e)
-            hx_, hy_ = W / (2 * z), H / (2 * z)
+            hx_, hy_ = viewport_width / (2 * z), H / (2 * z)
             cx_ = min(max(cx_, hx_), W - hx_); cy_ = min(max(cy_, hy_), H - hy_)
-        c.translate(W / 2 + wx + sx_, H / 2 + sy_); c.scale(z, z); c.translate(-cx_, -cy_ - 5)
-        draw_shot(name, proj, sh, c, t); c.restore()
-        if not card: draw_overlay(sh, c, t)
+        if card and portrait:
+            draw_portrait_card(c, sh, t, frame_w, frame_h)
+        else:
+            c.translate(frame_w / 2 + wx + sx_, frame_h / 2 + sy_)
+            c.scale(z * viewport_scale, z * viewport_scale)
+            c.translate(-cx_, -cy_ - 5)
+            draw_shot(name, proj, sh, c, t)
+        c.restore()
+        if not card: draw_overlay(sh, c, t, frame_w, frame_h)
         night = sh["spec"].get("set") in ("office", "sky") or (sh["spec"].get("pal") or {}).get("mood") == "night"
-        if not card: kit.finish(surf, bloom=.42 if night else .14); kit.vignette(c, .64 if night else .20)
+        if not card:
+            kit.finish(surf, bloom=.42 if night else .14)
+            c.save()
+            c.scale(frame_w / W, frame_h / H)
+            kit.vignette(c, .64 if night else .20)
+            c.restore()
         if polar:
             gt_ = t - sh["s0"]
             if gt_ < flash_t:
                 xs_ = list(sh["spec"].get("_xs", {}).values()); bx_ = xs_[0] if xs_ else W / 2
-                head = (W / 2 + sx_ + (bx_ - cx_) * z, H / 2 + sy_ + (610 - cy_ - 5) * z)
+                head = (frame_w / 2 + sx_ + (bx_ - cx_) * z * viewport_scale,
+                        frame_h / 2 + sy_ + (610 - cy_ - 5) * z * viewport_scale)
             else:
                 if frozen is None: frozen = surf.makeImageSnapshot()
-                polaroid(c, frozen, gt_ - flash_t, head, sh["spec"])
-        if fl > .01: c.drawRect(skia.Rect(0, 0, W, H), kit.fp((255, 255, 255, int(255 * min(fl, 1)))))
+                polaroid(c, frozen, gt_ - flash_t, head, sh["spec"], frame_w, frame_h)
+        if fl > .01: c.drawRect(skia.Rect(0, 0, frame_w, frame_h), kit.fp((255, 255, 255, int(255 * min(fl, 1)))))
         if sig:
             img = surf.makeImageSnapshot(); c.clear(kit.C((0, 0, 0)))
             bp = skia.Paint(); bp.setImageFilter(skia.ImageFilters.Blur(sig, 0.01, skia.TileMode.kClamp)); c.drawImage(img, 0, 0, skia.SamplingOptions(), bp)
@@ -736,6 +836,8 @@ def render_one(args):
         if p.wait() != 0:
             raise RuntimeError(f"FFmpeg failed on shot {i + 1}")
         os.replace(f"{out}/shot_{i:02d}.tmp.mp4", f"{out}/shot_{i:02d}.mp4")
+        with open(f"{out}/shot_{i:02d}.mp4.size.json", "w", encoding="utf-8") as metadata:
+            json.dump([frame_w, frame_h], metadata)
     say(f"ช็อต {i + 1} · {'ภาพนิ่ง' if stills else 'วิดีโอ'}เสร็จแล้ว")
     return i
 
@@ -745,8 +847,9 @@ def cmd_stills(name):
     with Pool(render_workers(n)) as pool: pool.map(render_one, [(name, i, True) for i in range(n)])
     d = os.path.join(pdir(name), "shots")
     sheet = os.path.join(pdir(name), "contact_sheet.png")
+    thumb = "270:480" if proj.get("aspect") == "portrait" else "480:270"
     subprocess.run([FFMPEG, "-v", "error", "-y", "-start_number", "0", "-i", f"{d}/still_%02d.png",
-                    "-vf", f"scale=480:270,tile=4x{math.ceil(n / 4)}:nb_frames={n}:padding=6:color=black",
+                    "-vf", f"scale={thumb},tile=4x{math.ceil(n / 4)}:nb_frames={n}:padding=6:color=black",
                     "-frames:v", "1", sheet], check=True)
     say("contact sheet:", sheet)
 
@@ -787,7 +890,7 @@ def render_pending_shots(name, timeline_shots, indices):
 def cmd_render(name, fresh=False):
     _imports(); proj = load(name); n = len(proj["shots"]); preflight(name, proj)
     d = os.path.join(pdir(name), "shots"); os.makedirs(d, exist_ok=True)
-    todo = list(range(n)) if fresh else [i for i in range(n) if not os.path.exists(f"{d}/shot_{i:02d}.mp4")]
+    todo = list(range(n)) if fresh else [i for i in range(n) if not reusable_shot(f"{d}/shot_{i:02d}.mp4", output_size(proj))]
     render_pending_shots(name, timeline(name, proj), todo)
     join_shots(name, range(n), "video.mp4")
     say("video:", os.path.join(pdir(name), "video.mp4"))

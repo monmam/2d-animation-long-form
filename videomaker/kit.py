@@ -6,9 +6,30 @@ from config import W, H, FPS, FONT_DIR
 import os
 FONT_HAND = skia.Typeface.MakeFromFile(os.path.join(FONT_DIR, "CaveatBrush-Regular.ttf"))
 FONT_LABEL = skia.Typeface.MakeFromFile(os.path.join(FONT_DIR, "Bangers-Regular.ttf"))
+FONT_CAPTION = skia.Typeface.MakeFromName("Arial", skia.FontStyle.Bold())
 OL = (20, 16, 26)
 GOLD = (255, 196, 61)
 RED = (214, 32, 39)
+
+
+def motion_pose(track, seconds):
+    """Interpolate a local transform in pixels, degrees and uniform scale."""
+    progress = max(0.0, min(1.0, (seconds - track.get("start", 0)) / track["duration"]))
+    eased = progress * progress * (3 - 2 * progress)
+    return tuple(a + (b - a) * eased for a, b in zip(track["from"], track["to"]))
+
+
+def begin_prop(c, spec, name, seconds, pivot_x, pivot_y):
+    """Save canvas and animate a named prop around its world-space pivot."""
+    c.save()
+    track = (spec.get("prop_motion") or {}).get(name)
+    if track is None:
+        return
+    dx, dy, angle, scale = motion_pose(track, seconds)
+    c.translate(pivot_x + dx, pivot_y + dy)
+    c.rotate(angle)
+    c.scale(scale, scale)
+    c.translate(-pivot_x, -pivot_y)
 
 
 def C(rgb, a=255):

@@ -12,7 +12,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const words = (t) => (t.trim().match(/\S+/g) || []).length;
 const validLength = (n) => n >= P.TARGET[S.fmt].min && n <= P.TARGET[S.fmt].max;
 
-let S = { step: 0, fmt: "short", mode: "suggest", aiProvider: "claude", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
+let S = { step: 0, fmt: "short", aspect: "landscape", mode: "suggest", aiProvider: "claude", own: "", topics: [], topic: null, title: "", ytTitle: "", desc: "", script: "",
           facts: [], factsOk: [], jobId: "", seen: [], scenesDone: [], proj: null, needs: [], projSig: "", posted: "", visualFeedback: "", forceSceneRefresh: false, forceFreshRender: false, forceFreshAudio: false };
 let T = { busy: false, msg: "", err: "", log: [], server: false, providers: { claude: "closed", chatgpt: "closed" }, job: null, checks: [false, false, false, false] };
 
@@ -132,6 +132,7 @@ async function makeScript() {
   if (!validLength(words(S.script))) throw new Error("ปรับความยาว 2 ครั้งแล้วยังไม่เข้าเกณฑ์ · แก้ในกล่องหรือลองปรับอีกครั้ง");
 }
 async function postJob(proj) {
+  proj.aspect = S.aspect;
   return api("/job", "POST", { id: S.jobId, fmt: S.fmt, project: proj });
 }
 async function pollRun(until) {
@@ -159,7 +160,7 @@ async function makeScene(n, feedback = "") {
   let retryError = "";
   for (let k = 0; k < 3; k++) {
     logl(`${providerDetails(S.aiProvider).label} เขียนโค้ดฉากใหม่: ${n.name}`);
-    let code; try { code = extractCode(await ask(P.scene(n.name, String(n.description || ""), feedback, retryError), true)); }
+    let code; try { code = extractCode(await ask(P.scene(n.name, String(n.description || ""), feedback, retryError, S.aspect), true)); }
     catch (e) { retryError = String(e.message || e); continue; }
     const result = await locked(async () => {
     const sr = await api(`/job/${S.jobId}/scene`, "POST", { code });
@@ -191,7 +192,7 @@ async function makeScenes(list, feedback = "") {
 async function build() {
   S.jobId = S.jobId || "j" + Date.now().toString(36);
   T.log = []; await save();
-  const sig = hash(S.fmt + "|" + S.title + "|" + S.script);
+  const sig = hash(S.fmt + "|" + S.title + "|" + S.script + (S.aspect === "portrait" ? "|portrait" : ""));
   let errors = null, ok = false;
   if (S.proj && S.projSig === sig && S.posted === sig) { ok = true; logl("ทำต่อจากที่ค้างไว้ (ข้ามงานที่เสร็จแล้ว)"); }
   for (let round = 0; round < 3 && !ok; round++) {
@@ -202,7 +203,7 @@ async function build() {
       const hasShots = (v) => Array.isArray(v.shots) && v.shots.length > 0;
       let reply = "", repairErrors = errors ? [...errors] : [];
       for (let k = 0; k < 3 && !proj; k++) {   // require one complete project; pass parser failures back as repair instructions
-        reply = await ask(P.project(S.fmt, S.script, S.title, repairErrors));
+        reply = await ask(P.project(S.fmt, S.script, S.title, repairErrors, S.aspect));
         try { proj = extractJSON(reply, hasShots); } catch (e) {
           const problem = String(e.message || e).slice(0, 240);
           logl(`คำตอบของ ${providerDetails(S.aiProvider).label} ไม่ใช่ไฟล์โปรเจกต์เต็ม (ขอใหม่): ` + problem.slice(0, 120));
@@ -210,6 +211,7 @@ async function build() {
         }
       }
       if (!proj) throw new Error(`${providerDetails(S.aiProvider).label} ไม่ส่งไฟล์โปรเจกต์ที่มี shots กลับมา ลองกด เริ่ม/ทำต่อ อีกครั้ง`);
+      proj.aspect = S.aspect;
       needs = Array.isArray(proj.needs_scenes) ? proj.needs_scenes : []; delete proj.needs_scenes;
       S.proj = proj; S.needs = needs; S.projSig = sig; S.posted = ""; await save();
     }
@@ -295,7 +297,11 @@ const view = {
       <div class="row">
         <button class="choice ${S.fmt === "short" ? "sel" : ""}" data-fmt="short"><b>Short ~2 นาที</b>สคริปต์ ~300 คำ</button>
         <button class="choice ${S.fmt === "long" ? "sel" : ""}" data-fmt="long"><b>Long 8-10 นาที</b>สคริปต์ ~1,350 คำ (เรนเดอร์นานกว่า)</button></div>
-      <p class="mut">เสียงพากย์เป็นภาษาอังกฤษเท่านั้น</p></div>
+      <p class="mut">เสียงพากย์เป็นภาษาอังกฤษเท่านั้น</p>
+      <div class="row">
+        <button class="choice ${S.aspect === "landscape" ? "sel" : ""}" data-aspect="landscape"><b>แนวนอน 16:9</b>1920 × 1080</button>
+        <button class="choice ${S.aspect === "portrait" ? "sel" : ""}" data-aspect="portrait"><b>แนวตั้ง 9:16</b>1080 × 1920</button>
+      </div></div>
     <div class="card"><h2>ผู้ช่วย AI</h2><div class="row">${providerChoice("claude")}${providerChoice("chatgpt")}</div>
       <p class="mut">ใช้บัญชีเว็บที่ล็อกอินอยู่; ถ้าระบบส่งคำสั่งอัตโนมัติไม่ได้ จะเปิดช่องคัดลอก/วางให้</p></div>
     <div class="card"><h2>หัวข้อ</h2>
@@ -398,6 +404,7 @@ function bind() {
     if (Number.isInteger(target) && target <= S.step && !T.busy) go(target);
   }));
   document.querySelectorAll("[data-fmt]").forEach((b) => (b.onclick = () => { S.fmt = b.dataset.fmt; save(); draw(); }));
+  document.querySelectorAll("[data-aspect]").forEach((b) => (b.onclick = () => { S.aspect = b.dataset.aspect; save(); draw(); }));
   document.querySelectorAll("[data-provider]").forEach((b) => (b.onclick = () => { S.aiProvider = b.dataset.provider; save(); draw(); }));
   document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; save(); draw(); }));
   document.querySelectorAll("[data-topic]").forEach((b) => (b.onclick = () => { S.topic = S.topics[+b.dataset.topic]; draw(); }));
